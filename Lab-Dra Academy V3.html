@@ -1,0 +1,2364 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lab-Dra Simulator - Training System (Standalone)</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <!-- React & Babel for Standalone Execution -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+      body { font-family: 'Inter', sans-serif; background-color: #f1f5f9; margin: 0; padding: 0; }
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-track { background: #f1f5f9; }
+      ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+      ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+      
+      /* Animations */
+      @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+      .animate-fade-in { animation: fade-in 0.5s ease-out; }
+      
+      @keyframes slide-up { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+      .animate-slide-up { animation: slide-up 0.4s ease-out; }
+
+      @keyframes slide-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
+      .animate-slide-in { animation: slide-in 0.3s ease-out; }
+
+      @keyframes loading-bar { 0% { width: 0%; } 100% { width: 100%; } }
+      .animate-loading-bar { animation: loading-bar 3s linear forwards; }
+      
+      @keyframes bounce-subtle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+      .animate-bounce-subtle { animation: bounce-subtle 2s infinite ease-in-out; }
+      
+      .print-mode { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-presets="env,react,typescript">
+        const { useState, useEffect } = React;
+
+        // ----------------------------------------------------------------------
+        // TYPES & CONSTANTS
+        // ----------------------------------------------------------------------
+        const Channel = {
+            BOOKING: 'Booking.com',
+            EXPEDIA: 'Expedia',
+            DIRECT: 'Direct/Site Web',
+            PHONE: 'Téléphone',
+            EMAIL: 'Email',
+            WALK_IN: 'Passage (Walk-in)'
+        };
+
+        const Status = {
+            CONFIRMED: 'Confirmée',
+            PENDING: 'En attente (Sync OTA)',
+            CHECKED_IN: 'Arrivé (Check-In)',
+            CHECKED_OUT: 'Parti (Check-Out)',
+            CANCELLED: 'Annulée',
+            NO_SHOW: 'No Show',
+            MAINTENANCE: 'Maintenance'
+        };
+
+        const RoomStatus = {
+            CLEAN: 'Propre',
+            DIRTY: 'Sale',
+            INSPECTED: 'Inspectée',
+            OOO: 'Hors Service (OOO)'
+        };
+
+        // ----------------------------------------------------------------------
+        // UTILS
+        // ----------------------------------------------------------------------
+        const getLevenshteinDistance = (a, b) => {
+            if (a.length === 0) return b.length;
+            if (b.length === 0) return a.length;
+            const matrix = [];
+            for (let i = 0; i <= b.length; i++) matrix[i] = [i];
+            for (let j = 0; j <= a.length; j++) matrix[0][j] = j;
+            for (let i = 1; i <= b.length; i++) {
+                for (let j = 1; j <= a.length; j++) {
+                    if (b.charAt(i - 1) === a.charAt(j - 1)) {
+                        matrix[i][j] = matrix[i - 1][j - 1];
+                    } else {
+                        matrix[i][j] = Math.min(matrix[i - 1][j - 1] + 1, Math.min(matrix[i][j - 1] + 1, matrix[i - 1][j] + 1));
+                    }
+                }
+            }
+            return matrix[b.length][a.length];
+        };
+
+        const searchReservations = (data, filters, otaSynced) => {
+            return data.filter((res) => {
+                if (!otaSynced && res.status.includes('Pending')) return false;
+                let nameMatch = true;
+                if (filters.name) {
+                    const target = filters.name.toLowerCase();
+                    const source = res.guestName.toLowerCase();
+                    if (filters.fuzzyMode) {
+                        const dist = getLevenshteinDistance(target, source);
+                        nameMatch = source.includes(target) || dist <= 2;
+                    } else {
+                        nameMatch = source.includes(target);
+                    }
+                }
+                let dateMatch = true;
+                if (filters.dateStart) {
+                    if (filters.dateStart > res.checkOut) dateMatch = false;
+                }
+                if (filters.dateStart && res.checkIn !== filters.dateStart) {
+                    dateMatch = res.checkIn === filters.dateStart;
+                }
+                let channelMatch = true;
+                if (filters.channel && filters.channel !== '') channelMatch = res.channel === filters.channel;
+                let statusMatch = true;
+                if (filters.status && filters.status !== '') statusMatch = res.status === filters.status;
+                return nameMatch && dateMatch && channelMatch && statusMatch;
+            });
+        };
+
+        const searchClients = (clients, query) => {
+            if (!query) return [];
+            const lowerQ = query.toLowerCase();
+            return clients.filter(c => 
+                c.fullName.toLowerCase().includes(lowerQ) ||
+                c.email.toLowerCase().includes(lowerQ) ||
+                c.phone.includes(query)
+            );
+        };
+
+        const getSatisfactionComment = (score) => {
+            if (score === 10) return "Enchanté ! Service parfait.";
+            if (score >= 8) return "Très satisfait.";
+            if (score >= 6) return "Satisfait.";
+            if (score >= 4) return "Neutre / Mitigé.";
+            if (score >= 2) return "Mécontent.";
+            if (score > 0) return "Très mécontent.";
+            return "Furieux (Départ immédiat).";
+        };
+
+        const getSatisfactionColor = (score) => {
+            if (score >= 8) return "bg-green-500";
+            if (score >= 5) return "bg-yellow-500";
+            return "bg-red-600";
+        };
+
+        // ----------------------------------------------------------------------
+        // DATA
+        // ----------------------------------------------------------------------
+        const INITIAL_ROOMS = {
+            '101': { number: '101', type: 'Standard', status: RoomStatus.CLEAN },
+            '102': { number: '102', type: 'Standard', status: RoomStatus.DIRTY },
+            '103': { number: '103', type: 'Standard', status: RoomStatus.CLEAN },
+            '104': { number: '104', type: 'Standard', status: RoomStatus.CLEAN },
+            '105': { number: '105', type: 'Standard', status: RoomStatus.CLEAN },
+            '106': { number: '106', type: 'Standard', status: RoomStatus.CLEAN },
+            '201': { number: '201', type: 'Deluxe', status: RoomStatus.CLEAN },
+            '202': { number: '202', type: 'Deluxe', status: RoomStatus.INSPECTED },
+            '203': { number: '203', type: 'Deluxe', status: RoomStatus.CLEAN },
+            '204': { number: '204', type: 'Deluxe', status: RoomStatus.CLEAN },
+            '301': { number: '301', type: 'Suite', status: RoomStatus.DIRTY },
+            '302': { number: '302', type: 'Standard', status: RoomStatus.CLEAN }
+        };
+
+        const SEED_AVAILABILITY = [
+            { date: '2025-12-12', standard: 1, deluxe: 0, suite: 1 }, 
+            { date: '2025-12-13', standard: 2, deluxe: 1, suite: 0 },
+            { date: '2025-12-14', standard: 5, deluxe: 3, suite: 1 },
+        ];
+
+        const RES_MODULE_1 = [
+            { id: 'res-sophie', guestName: 'Martin Sophie', checkIn: '2025-12-12', checkOut: '2025-12-13', channel: Channel.EXPEDIA, status: Status.CANCELLED, roomType: 'Standard', price: 130, linkedClientId: 'cli-sophie', charges: [] },
+            { id: 'res-decoy', guestName: 'Martins Sophie', checkIn: '2025-12-12', checkOut: '2025-12-14', channel: Channel.BOOKING, status: Status.CANCELLED, roomType: 'Twin', price: 110, charges: [] },
+            { id: 'res-durant', guestName: 'Pierre Durant', checkIn: '2025-12-12', checkOut: '2025-12-13', channel: Channel.PHONE, status: Status.CONFIRMED, roomType: 'Standard', price: 110, charges: [] }
+        ];
+
+        const CLI_MODULE_1 = [
+            { id: 'cli-sophie', fullName: 'Sophie Martin', email: 's.martin@mail.com', phone: '0600000000', historyCount: 3, tags: ['Habitué'], notes: 'Calme requis', company: '' }
+        ];
+
+        const STEPS_MODULE_1 = [
+            {
+                id: 0,
+                title: "1. Récupération Erreur",
+                description: "Mme Martin se présente pour le check-in. Sa réservation est 'Annulée' par erreur. Elle est furieuse.",
+                dialogue: "Comment ça annulée ? J'ai ma confirmation ! Je veux ma chambre standard pour ce soir, pour une nuit, comme prévu !",
+                task: "Le dossier étant annulé, vous devez en recréer un. Ouvrez le CRM, trouvez la fiche de 'Sophie Martin', et cliquez sur 'Réserver' pour créer un nouveau dossier : Date du 12/12, Chambre Standard, 1 nuit.",
+                requiredAction: 'REBOOK_CANCELLED',
+                virtualTime: '2025-12-12T14:30:00',
+                qcms: [
+                    { 
+                        id: 101, 
+                        question: "Peut-on faire un check-in sur une réservation annulée ?", 
+                        options: [{ id: 'a', text: "Oui, il suffit de forcer le système", isCorrect: false }, { id: 'b', text: "Non, il faut la rétablir ou en créer une nouvelle", isCorrect: true }], 
+                        feedbackCorrect: "Statut fermé. Il faut recréer un dossier actif.", 
+                        feedbackIncorrect: "Impossible techniquement et comptablement." 
+                    }
+                ],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Quel tarif appliquez-vous ?", 
+                    options: [
+                        { id: 'a', text: "Le tarif du jour (plus cher)", isCorrect: false }, 
+                        { id: 'b', text: "Je m'aligne sur son tarif initial confirmé", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "C'est une erreur du système/hôtel, le client ne doit pas être pénalisé.", 
+                    feedbackIncorrect: "Le client a une preuve de prix, cela créerait un conflit majeur." 
+                }
+            },
+            {
+                id: 1,
+                title: "2. Qualification",
+                description: "Elle précise : 'Sophie Martin'.",
+                dialogue: "Ah oui, Sophie Martin. J'ai réservé sur votre site officiel.",
+                task: "Utilisez la barre de recherche pour afficher les réservations au nom de 'Martin'.",
+                requiredAction: 'SEARCH_FOUND',
+                virtualTime: '2025-12-12T14:32:00',
+                qcms: [
+                    { 
+                    id: 102, 
+                    question: "Si le prénom est introuvable ou mal orthographié ?", 
+                    options: [{ id: 'a', text: "On crée un dossier", isCorrect: false }, { id: 'b', text: "On cherche par nom de famille uniquement", isCorrect: true }], 
+                    feedbackCorrect: "Ne jamais se fier à un prénom mal orthographié.", 
+                    feedbackIncorrect: "Créer un doublon pollue la base de données (Cardex)." 
+                    }
+                ],
+                decision: {
+                    id: 1, 
+                    question: "Décision : La vieille réservation annulée indique 'Expedia', la cliente dit 'Direct'. Que dites-vous ?", 
+                    options: [
+                    { id: 'a', text: "Je ne dis rien et je continue le check-in sur le nouveau dossier", isCorrect: true }, 
+                    { id: 'b', text: "Je contredis la cliente : 'Non, c'était Expedia !'", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Le client confond souvent les interfaces. L'important est la nouvelle réservation active.", 
+                    feedbackIncorrect: "Inutile de contrarier le client pour un détail technique du passé." 
+                }
+            },
+            {
+                id: 2,
+                title: "3. Check-In",
+                description: "Vous avez maintenant une réservation active et les anciennes annulées.",
+                dialogue: "Je suis prête à monter.",
+                task: "Sélectionnez votre NOUVELLE réservation (Confirmée) et cliquez sur 'Arrivée / Check-In' pour l'installer.",
+                requiredAction: 'COMPLETE_CHECKIN',
+                virtualTime: '2025-12-12T14:35:00',
+                qcms: [
+                    { 
+                        id: 103, 
+                        question: "Quel statut permet le check-in ?", 
+                        options: [{ id: 'a', text: "Annulée", isCorrect: false }, { id: 'b', text: "Confirmée / En attente", isCorrect: true }], 
+                        feedbackCorrect: "Seules les réservations actives peuvent être check-in.", 
+                        feedbackIncorrect: "On ne peut pas check-in une réservation annulée sans la réinstaurer." 
+                    }
+                ],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Laquelle choisissez-vous ?", 
+                        options: [
+                        { id: 'a', text: "La réservation Expedia (Annulée)", isCorrect: false }, 
+                        { id: 'b', text: "La nouvelle réservation (Confirmée)", isCorrect: true }
+                        ], 
+                        feedbackCorrect: "Logique, on ne travaille que sur le dossier actif.", 
+                        feedbackIncorrect: "Impossible d'accueillir sur un dossier clos !" 
+                }
+            },
+            {
+                id: 3,
+                title: "4. Annulation Téléphonique",
+                description: "Le téléphone sonne. C'est M. Durant qui devait arriver ce soir (12/12).",
+                dialogue: "Bonjour, Pierre Durant. Je suis malade, je dois annuler ma réservation de ce soir.",
+                task: "Trouvez la réservation de 'Pierre Durant' et utilisez le bouton 'Annuler Réservation'.",
+                requiredAction: 'CANCEL_RES',
+                virtualTime: '2025-12-12T15:00:00',
+                qcms: [
+                    { 
+                        id: 104, 
+                        question: "Que faire des frais d'annulation tardive ?", 
+                        options: [{ id: 'a', text: "Appliquer strictement les CGV", isCorrect: true }, { id: 'b', text: "Ne rien faire", isCorrect: false }], 
+                        feedbackCorrect: "Sauf geste commercial, l'annulation le jour J est facturable.", 
+                        feedbackIncorrect: "L'hôtel perd une nuit." 
+                    }
+                ],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Le client demande un geste. Que faire ?", 
+                        options: [
+                        { id: 'a', text: "Annuler sans frais (Geste commercial)", isCorrect: true }, 
+                        { id: 'b', text: "Refuser catégoriquement", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Pour une maladie, c'est un bon geste de fidélisation.", 
+                        feedbackIncorrect: "Commercialement dur." 
+                }
+            },
+            {
+                id: 4,
+                title: "5. Walk-in & Création Client",
+                description: "Pendant que Mme Martin s'installe, un monsieur entre sans réservation.",
+                dialogue: "Bonjour, je suis Jean Dupont. Je n'ai pas réservé. Avez-vous une chambre standard pour ce soir (12/12) ?",
+                task: "Ce client est inconnu. 1. Dans le CRM, cliquez sur 'Nouveau Client' et créez la fiche de 'Jean Dupont'. 2. Réservez ensuite une chambre Standard (12/12). 3. Faites le Check-In.",
+                requiredAction: 'CREATE_WALKIN', 
+                virtualTime: '2025-12-12T15:15:00',
+                qcms: [
+                    { 
+                        id: 105, 
+                        question: "Pourquoi créer la fiche client AVANT la réservation ?", 
+                        options: [{ id: 'a', text: "Pour avoir ses coordonnées et préférences (Cardex)", isCorrect: true }, { id: 'b', text: "C'est une perte de temps pour un Walk-in", isCorrect: false }], 
+                        feedbackCorrect: "Indispensable pour la facturation et l'historique.", 
+                        feedbackIncorrect: "Sans fiche client, impossible d'émettre une facture correcte." 
+                    }
+                ],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Faut-il faire payer le Walk-in à l'arrivée ?", 
+                        options: [
+                        { id: 'a', text: "Oui, toujours sécuriser le paiement immédiat", isCorrect: true }, 
+                        { id: 'b', text: "Non, au départ comme les autres", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Le client n'a pas d'historique, risque d'impayé élevé.", 
+                        feedbackIncorrect: "Risque très élevé de 'Grivèlerie' (partir sans payer)." 
+                }
+            },
+            {
+                id: 5,
+                title: "6. Demande de Surclassement",
+                description: "Mme Martin souhaite finalement changer pour la Suite 301.",
+                dialogue: "Finalement, est-ce possible d'avoir la Suite 301 avec baignoire ? Je réglerai le supplément.",
+                task: "Attribuez une nouvelle chambre (301) et Facturez le supplément : 1. Notez 'Changement pour 301' dans Actions. 2. Ajoutez une ligne de facturation 'Supplément Surclassement' (30€).",
+                requiredAction: 'UPGRADE_AND_BILL',
+                virtualTime: '2025-12-12T15:20:00',
+                qcms: [
+                    { 
+                        id: 106, 
+                        question: "Comment appelle-t-on cette vente additionnelle ?", 
+                        options: [{ id: 'a', text: "Upselling (Montée en gamme)", isCorrect: true }, { id: 'b', text: "Cross-selling (Vente croisée)", isCorrect: false }], 
+                        feedbackCorrect: "C'est de l'Upselling (vendre un produit supérieur).", 
+                        feedbackIncorrect: "Cross-selling serait lui vendre un petit-déjeuner ou un spa." 
+                    }
+                ],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Faut-il faire payer le surclassement ?", 
+                        options: [
+                        { id: 'a', text: "Oui, c'est une demande de confort du client", isCorrect: true }, 
+                        { id: 'b', text: "Non, pour lui faire plaisir", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Le client a proposé de payer, c'est du chiffre d'affaires légitime.", 
+                        feedbackIncorrect: "On n'offre le surclassement que si l'hôtel est en tort ou plein." 
+                }
+            },
+            {
+                id: 6,
+                title: "7. Sécurisation Paiement",
+                description: "Le dossier Martin est 'En attente' de garantie.",
+                dialogue: "Voici ma carte bancaire pour la garantie.",
+                task: "Ouvrez 'Justifier / Modifier' et notez 'Garantie CB prise' dans la justification.",
+                requiredAction: 'PROCESS_PAYMENT', 
+                virtualTime: '2025-12-12T15:22:00',
+                qcms: [],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Faut-il pré-autoriser la carte ?", 
+                        options: [
+                        { id: 'a', text: "Oui, c'est obligatoire", isCorrect: true }, 
+                        { id: 'b', text: "Non, elle paiera à la fin", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Indispensable pour éviter les impayés.", 
+                        feedbackIncorrect: "Vous exposez l'hôtel à un risque financier." 
+                }
+            },
+            {
+                id: 7,
+                title: "8. Nettoyage Chambre",
+                description: "Mme Martin attend pour la Suite 301, mais elle est encore sale.",
+                dialogue: "(Gouvernante) : La 301 est encore sale, je dois passer !",
+                task: "Ouvrez '🛏️ État Chambres' et cliquez sur le bouton '🧹 Nettoyage' pour la chambre 301 afin de la rendre disponible.",
+                requiredAction: 'CLEAN_ROOM',
+                virtualTime: '2025-12-12T15:25:00',
+                qcms: [
+                    { 
+                        id: 108, 
+                        question: "Que risque-t-on à donner une chambre 'Sale' ?", 
+                        options: [{ id: 'a', text: "Le client repart immédiatement (Plainte grave)", isCorrect: true }, { id: 'b', text: "Rien, le client attendra", isCorrect: false }], 
+                        feedbackCorrect: "C'est la pire première impression possible.", 
+                        feedbackIncorrect: "Le client sera furieux." 
+                    }
+                ],
+                decision: {
+                        id: 1, 
+                        question: "Décision : La 301 est marquée 'Inspectée'. Est-ce bon ?", 
+                        options: [
+                        { id: 'a', text: "Oui, c'est encore mieux que Propre (Vérifiée par gouvernante)", isCorrect: true }, 
+                        { id: 'b', text: "Non, il faut qu'elle soit juste 'Propre'", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Le statut Inspectée est le Graal.", 
+                        feedbackIncorrect: "Inspectée valide le statut Propre." 
+                }
+            },
+            {
+                id: 8,
+                title: "9. Geste Commercial (Gift)",
+                description: "Suite à l'attente, offrez un geste.",
+                dialogue: "Désolée pour l'attente...",
+                task: "Utilisez le bouton '🎁 Offrir Cadeau' pour lui offrir le 'Petit-Déjeuner'.",
+                requiredAction: 'GIVE_GIFT',
+                virtualTime: '2025-12-12T15:45:00',
+                qcms: [],
+                decision: {
+                        id: 1, 
+                        question: "Décision : Pourquoi offrir le petit-déj maintenant ?", 
+                        options: [
+                        { id: 'a', text: "Pour transformer une expérience mitigée en bon souvenir", isCorrect: true }, 
+                        { id: 'b', text: "Parce que c'est périssable", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "C'est le moment 'Wow' de l'arrivée.", 
+                        feedbackIncorrect: "Non, c'est de la relation client." 
+                }
+            },
+            {
+                id: 9,
+                title: "10. Départ & Paiement",
+                description: "Le lendemain. Mme Martin vient régler.",
+                dialogue: "C'était parfait ! Je règle le solde.",
+                task: "Ouvrez 'Voir Facture' et cliquez sur le bouton 'Encaisser & Clôturer'.",
+                requiredAction: 'PAY_AND_CHECKOUT',
+                virtualTime: '2025-12-13T11:00:00',
+                qcms: [],
+                decision: {
+                        id: 1, 
+                        question: "Décision Finale : Le client est-il satisfait ?", 
+                        options: [
+                        { id: 'a', text: "Oui, mission accomplie", isCorrect: true }, 
+                        { id: 'b', text: "Non, échec", isCorrect: false }
+                        ], 
+                        feedbackCorrect: "Bravo !", 
+                        feedbackIncorrect: "..." 
+                }
+            }
+        ];
+
+        const INITIAL_CHARGES_MOD2 = [
+            { id: 'chg1', description: 'Nuitée 11/12', amount: 150, category: 'ROOM', date: '2025-12-11' },
+            { id: 'chg2', description: 'Taxe de séjour', amount: 2.50, category: 'TAX', date: '2025-12-11' },
+            { id: 'chg3', description: 'Film VOD: Blockbuster', amount: 10, category: 'MISC', date: '2025-12-11' },
+        ];
+
+        const RES_MODULE_2 = [
+            { 
+                id: 'res-dumont', 
+                guestName: 'Alice Dumont', 
+                checkIn: '2025-12-11', 
+                checkOut: '2025-12-12', 
+                channel: Channel.DIRECT, 
+                status: Status.CHECKED_IN, 
+                roomType: 'Deluxe', 
+                roomNumber: '204', 
+                price: 150, 
+                linkedClientId: 'cli-dumont',
+                charges: INITIAL_CHARGES_MOD2
+            },
+            { 
+                id: 'res-paul', 
+                guestName: 'Paul Bonjean', 
+                checkIn: '2025-12-11', 
+                checkOut: '2025-12-12', 
+                channel: Channel.DIRECT, 
+                status: Status.CONFIRMED, 
+                roomType: 'Standard', 
+                price: 120, 
+                linkedClientId: 'cli-dumont',
+                charges: []
+            }
+        ];
+        const CLI_MODULE_2 = [
+            { id: 'cli-dumont', fullName: 'Alice Dumont', email: 'a.dumont@techcorp.com', phone: '0699999999', historyCount: 10, tags: ['Corporate'], notes: 'Tarif TechCorp -10% non appliqué auto', company: 'TechCorp' }
+        ];
+
+        const STEPS_MODULE_2 = [
+            {
+                id: 0,
+                title: "1. Gestion No-Show",
+                description: "Alice Dumont arrive au comptoir. Elle avait aussi réservé une chambre pour son collègue Paul Bonjean, qui n'est jamais venu.",
+                dialogue: "Bonjour, je viens faire mon check-out. Par contre, mon collègue Paul Bonjean n'a pas pu venir hier.",
+                task: "Trouvez la réservation 'Paul Bonjean' (Statut Confirmée) et annulez-la (No-Show) pour nettoyer le planning.",
+                requiredAction: 'CANCEL_RES',
+                virtualTime: '2025-12-12T08:30:00',
+                qcms: [
+                    { id: 200, question: "Pourquoi annuler le No-Show avant le check-out principal ?", options: [{ id: 'a', text: "Pour facturer les frais de No-Show si nécessaire", isCorrect: true }, { id: 'b', text: "Pour libérer la chambre pour hier", isCorrect: false }], feedbackCorrect: "Il faut régulariser le dossier.", feedbackIncorrect: "La nuit est passée." }
+                ],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Facturez-vous le No-Show de Paul ?", 
+                    options: [
+                        { id: 'a', text: "Oui, la chambre a été bloquée", isCorrect: true }, 
+                        { id: 'b', text: "Non, comme Alice est là, j'annule sans frais", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "C'est la règle, sauf accord commercial spécifique.", 
+                    feedbackIncorrect: "Manque à gagner pour l'hôtel." 
+                }
+            },
+            {
+                id: 1,
+                title: "2. Réception Départ",
+                description: "Maintenant, occupons-nous d'Alice Dumont (204).",
+                dialogue: "Check-out pour la 204 svp. Je suis pressée.",
+                task: "Trouvez la réservation active d'Alice Dumont.",
+                requiredAction: 'SEARCH_FOUND',
+                virtualTime: '2025-12-12T08:35:00',
+                qcms: [
+                    { id: 201, question: "Pourquoi demander le numéro de chambre ?", options: [{ id: 'a', text: "Pour confirmer l'identité", isCorrect: true }, { id: 'b', text: "Pour appeler la gouvernante", isCorrect: false }], feedbackCorrect: "Double vérification Nom + Chambre.", feedbackIncorrect: "C'est secondaire." }
+                ],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Le client rend la clé. Que faites-vous en premier ?", 
+                    options: [
+                        { id: 'a', text: "Je clique sur 'Check-out'", isCorrect: false }, 
+                        { id: 'b', text: "Je vérifie le solde", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "Toujours vérifier le solde avant de laisser partir.", 
+                    feedbackIncorrect: "Erreur fatale ! S'il reste une dette, le client est déjà parti." 
+                }
+            },
+            {
+                id: 2,
+                title: "3. Ajout Petit-Déjeuner",
+                description: "Elle signale avoir pris un petit-déjeuner ce matin (15€).",
+                dialogue: "J'ai pris un café et un croissant ce matin.",
+                task: "Allez dans 'Facturation' et ajoutez 'Petit-Déjeuner' (15€).",
+                requiredAction: 'ADD_CHARGE_BREAKFAST',
+                virtualTime: '2025-12-12T08:37:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Devez-vous facturer ce petit-déjeuner ?", 
+                    options: [
+                        { id: 'a', text: "Oui, c'est payant", isCorrect: true }, 
+                        { id: 'b', text: "Non, c'est offert", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Tout consommé est dû.", 
+                    feedbackIncorrect: "Perte sèche pour l'hôtel." 
+                }
+            },
+            {
+                id: 3,
+                title: "4. Consommations Minibar",
+                description: "Elle déclare aussi : 2 Cocas et 1 Toblerone (12€).",
+                dialogue: "Et un peu de minibar aussi...",
+                task: "Ajoutez les articles Minibar via la facturation.",
+                requiredAction: 'ADD_CHARGE_MINIBAR',
+                virtualTime: '2025-12-12T08:40:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Faut-il envoyer la gouvernante vérifier ?", 
+                    options: [
+                        { id: 'a', text: "Oui, toujours", isCorrect: false }, 
+                        { id: 'b', text: "Non, confiance au client pressé (petits montants)", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "Fluidité du départ prime pour 12€.", 
+                    feedbackIncorrect: "Vous retardez le client pour 12€..." 
+                }
+            },
+            {
+                id: 4,
+                title: "5. Contrôle Facture",
+                description: "Elle demande à voir sa note avec les ajouts. Vous devez vérifier les postings.",
+                dialogue: "Puis-je voir le détail maintenant ?",
+                task: "Cliquez sur 'Voir Facture'.",
+                requiredAction: 'VIEW_INVOICE',
+                virtualTime: '2025-12-12T08:42:00',
+                qcms: [
+                    { id: 202, question: "Pourquoi vérifier à l'écran d'abord ?", options: [{ id: 'a', text: "Pour éviter d'imprimer pour rien", isCorrect: true }, { id: 'b', text: "Pour cacher des infos", isCorrect: false }], feedbackCorrect: "Écologie et efficacité.", feedbackIncorrect: "Transparence totale requise." }
+                ],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Imprimez-vous la facture papier maintenant ?", 
+                    options: [
+                        { id: 'a', text: "Oui, pour lui donner", isCorrect: false }, 
+                        { id: 'b', text: "Non, je contrôle avec elle d'abord", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "Sage décision.", 
+                    feedbackIncorrect: "Gaspillage si corrections nécessaires." 
+                }
+            },
+            {
+                id: 5,
+                title: "6. Litige VOD",
+                description: "Elle refuse de payer le film 'Blockbuster' (10€).",
+                dialogue: "Je n'ai jamais regardé ce film ! C'est une erreur.",
+                task: "Effectuez un remboursement de -10€ pour le film VOD. Vous devez IMPÉRATIVEMENT utiliser la catégorie 'Divers' (MISC) dans le module de facturation pour que l'action soit validée.",
+                requiredAction: 'ADD_REFUND',
+                virtualTime: '2025-12-12T08:45:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Maintenez-vous la facturation du film ?", 
+                    options: [
+                        { id: 'a', text: "Oui, l'ordinateur ne ment pas", isCorrect: false }, 
+                        { id: 'b', text: "Non, j'annule la charge (bénéfice du doute)", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "On ne se bat pas pour 10€.", 
+                    feedbackIncorrect: "Mauvaise expérience client, elle ne reviendra pas." 
+                }
+            },
+            {
+                id: 6,
+                title: "7. Casse & Cadeau Apaisement",
+                description: "Lampe cassée (45€). Apaisez-la.",
+                dialogue: "Ok je paie la lampe, mais franchement...",
+                task: "Facturez 'Dégradations' (45€) PUIS offrez un 'Accès Spa' (via 🎁 Cadeaux) pour son prochain séjour.",
+                requiredAction: 'ADD_DAMAGE_AND_GIFT',
+                virtualTime: '2025-12-12T08:50:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Pourquoi offrir un Spa après une casse ?", 
+                    options: [
+                        { id: 'a', text: "Pour qu'elle garde une image positive malgré la pénalité", isCorrect: true }, 
+                        { id: 'b', text: "Pour la remercier d'avoir cassé la lampe", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Gestion fine de la relation client.", 
+                    feedbackIncorrect: "Absurde." 
+                }
+            },
+            {
+                id: 7,
+                title: "8. Réservation Prochain Séjour",
+                description: "Mme Dumont veut réserver pour son retour.",
+                dialogue: "Je reviens le 14 décembre. Pouvez-vous me réserver une Deluxe ?",
+                task: "Via le CRM, cliquez sur '📅 Réserver', choisissez le 14/12 et attribuez une Deluxe.",
+                requiredAction: 'CREATE_FUTURE',
+                virtualTime: '2025-12-12T08:55:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Faut-il confirmer par email ?", 
+                    options: [
+                        { id: 'a', text: "Oui, envoi automatique de confirmation", isCorrect: true }, 
+                        { id: 'b', text: "Non, elle est devant moi", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Une trace écrite est toujours indispensable.", 
+                    feedbackIncorrect: "Pas pro, risque de malentendu." 
+                }
+            },
+            {
+                id: 8,
+                title: "9. Validation Finale",
+                description: "La note semble correcte.",
+                dialogue: "C'est bon, je peux avoir la facture finale ?",
+                task: "Générez la facture finale (Voir Facture) pour annoncer le montant.",
+                requiredAction: 'VIEW_INVOICE_FINAL',
+                virtualTime: '2025-12-12T09:00:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Délivrez-vous la facture ?", 
+                    options: [
+                        { id: 'a', text: "Oui, j'émets la pièce comptable", isCorrect: true }, 
+                        { id: 'b', text: "Non, j'attends", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Le montant est figé, on peut facturer.", 
+                    feedbackIncorrect: "Le client attend." 
+                }
+            },
+            {
+                id: 9,
+                title: "10. Encaissement",
+                description: "Il reste un solde à payer.",
+                dialogue: "Tenez, voici ma Visa.",
+                task: "Utilisez le bouton 'Encaisser & Clôturer' dans la Facture.",
+                requiredAction: 'PAY_AND_CHECKOUT',
+                virtualTime: '2025-12-12T09:05:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Le paiement est refusé. Que faire ?", 
+                    options: [
+                        { id: 'a', text: "Laisser partir le client", isCorrect: false }, 
+                        { id: 'b', text: "Demander un autre moyen de paiement", isCorrect: true }
+                    ], 
+                    feedbackCorrect: "Pas de paiement, pas de départ.", 
+                    feedbackIncorrect: "Risque d'impayé très élevé." 
+                }
+            },
+            {
+                id: 10,
+                title: "11. Sortie Système & État",
+                description: "Le client est parti.",
+                dialogue: "(Le client a quitté l'hôtel)",
+                task: "Faites le Check-out. PUIS ouvrez '🛏️ État Chambres' et passez la 204 en 'Sale' (Dirty).",
+                requiredAction: 'MARK_ROOM_DIRTY',
+                virtualTime: '2025-12-12T09:10:00',
+                qcms: [],
+                decision: {
+                    id: 1, 
+                    question: "Décision : Check-out terminé. Que faire ?", 
+                    options: [
+                        { id: 'a', text: "Accueillir le client suivant", isCorrect: true }, 
+                        { id: 'b', text: "Aller dormir", isCorrect: false }
+                    ], 
+                    feedbackCorrect: "Le cycle continue.", 
+                    feedbackIncorrect: "Pas pendant le service !" 
+                }
+            }
+        ];
+
+        const RES_MODULE_3 = [
+            { 
+                id: 'res-lemoine', 
+                guestName: 'Marc Lemoine', 
+                checkIn: '2025-12-12', 
+                checkOut: '2025-12-15', 
+                channel: Channel.DIRECT, 
+                status: Status.CHECKED_IN, 
+                roomType: 'Standard', 
+                roomNumber: '101', 
+                price: 110, 
+                linkedClientId: 'cli-lemoine', 
+                charges: [
+                    { id: 'chg-night1', description: 'Nuitée 12/12', amount: 110, category: 'ROOM', date: '2025-12-12' }
+                ]
+            }
+        ];
+
+        const CLI_MODULE_3 = [
+            { id: 'cli-lemoine', fullName: 'Marc Lemoine', email: 'm.lemoine@email.com', phone: '0688776655', historyCount: 1, tags: [], notes: '', company: '' }
+        ];
+
+        const STEPS_MODULE_3 = [
+            {
+                id: 0,
+                title: "1. Signalement Incident",
+                description: "M. Lemoine appelle la réception, furieux.",
+                dialogue: "Il y a de l'eau qui coule du plafond sur mon lit ! C'est inadmissible !",
+                task: "Trouvez la réservation de 'Marc Lemoine' pour accéder aux détails.",
+                requiredAction: 'SEARCH_FOUND',
+                virtualTime: '2025-12-12T20:00:00',
+                qcms: [
+                    { id: 301, question: "Quelle est la priorité absolue ?", options: [{ id: 'a', text: "Sécuriser le client et ses affaires", isCorrect: true }, { id: 'b', text: "Appeler le plombier", isCorrect: false }], feedbackCorrect: "La sécurité d'abord.", feedbackIncorrect: "Le client est sous l'eau !" }
+                ],
+                decision: {
+                    id: 1,
+                    question: "Décision : Que dites-vous au client ?",
+                    options: [
+                        { id: 'a', text: "Je monte tout de suite constater les dégâts.", isCorrect: false },
+                        { id: 'b', text: "Sortez de la chambre, je vous prépare une autre chambre immédiatement.", isCorrect: true }
+                    ],
+                    feedbackCorrect: "Action immédiate et rassurante.",
+                    feedbackIncorrect: "Vous perdez du temps."
+                }
+            },
+            {
+                id: 1,
+                title: "2. Mise Hors Service (OOO)",
+                description: "La chambre 101 est inondée.",
+                dialogue: "(Réception) : Je bloque la chambre pour intervention technique.",
+                task: "Ouvrez '🛏️ État Chambres' et passez la chambre 101 en statut 'Hors Service (OOO)'.",
+                requiredAction: 'MARK_ROOM_OOO',
+                virtualTime: '2025-12-12T20:05:00',
+                qcms: [],
+                decision: {
+                    id: 1,
+                    question: "Décision : Faut-il prévenir la maintenance ?",
+                    options: [
+                        { id: 'a', text: "Oui, immédiatement", isCorrect: true },
+                        { id: 'b', text: "Demain matin suffira", isCorrect: false }
+                    ],
+                    feedbackCorrect: "L'eau dégrade vite le bâtiment.",
+                    feedbackIncorrect: "Les dégâts vont s'aggraver."
+                }
+            },
+            {
+                id: 2,
+                title: "3. Relogement (Délogement)",
+                description: "Il faut reloger M. Lemoine.",
+                dialogue: "Je veux une chambre sèche, maintenant !",
+                task: "1. Créez une nouvelle réservation pour ce soir (12/12) en 'Suite' (301) au même prix. 2. Effectuez le Check-In de cette nouvelle chambre.",
+                requiredAction: 'RELOCATE_AND_CHECKIN',
+                virtualTime: '2025-12-12T20:10:00',
+                qcms: [
+                    { id: 303, question: "Qui paie la différence de prix ?", options: [{ id: 'a', text: "L'hôtel (Surclassement offert)", isCorrect: true }, { id: 'b', text: "Le client", isCorrect: false }], feedbackCorrect: "C'est un délogement technique.", feedbackIncorrect: "Le client subit un préjudice." }
+                ],
+                decision: {
+                    id: 1,
+                    question: "Décision : Doit-on faire payer la nuitée inondée ?",
+                    options: [
+                        { id: 'a', text: "Non, annulation des frais pour la nuit gâchée", isCorrect: true },
+                        { id: 'b', text: "Oui, il a utilisé la chambre jusqu'à 20h", isCorrect: false }
+                    ],
+                    feedbackCorrect: "Geste commercial minimum.",
+                    feedbackIncorrect: "Mesquin."
+                }
+            },
+            {
+                id: 3,
+                title: "4. Compensation",
+                description: "Le client est installé en Suite.",
+                dialogue: "Mes affaires sont mouillées...",
+                task: "Utilisez le bouton '🎁 Cadeaux' pour offrir une 'Bouteille de Bulles' (Champagne).",
+                requiredAction: 'GIVE_GIFT',
+                virtualTime: '2025-12-12T20:30:00',
+                qcms: [],
+                decision: {
+                    id: 1,
+                    question: "Décision : Proposez-vous le pressing offert ?",
+                    options: [
+                        { id: 'a', text: "Oui, pour sécher ses affaires", isCorrect: true },
+                        { id: 'b', text: "Non, c'est trop cher", isCorrect: false }
+                    ],
+                    feedbackCorrect: "Service indispensable.",
+                    feedbackIncorrect: "Manque d'empathie."
+                }
+            }
+        ];
+
+        const MODULES = [
+            {
+                id: 'mod1',
+                title: 'Module 1 : Accueil',
+                subtitle: 'Le CHECK-IN',
+                description: 'Gérez une arrivée complexe avec erreurs de réservation et doublons.',
+                icon: '🛎️',
+                color: 'bg-blue-600',
+                steps: STEPS_MODULE_1,
+                seedReservations: RES_MODULE_1,
+                seedClients: CLI_MODULE_1
+            },
+            {
+                id: 'mod2',
+                title: 'Module 2 : Facturation',
+                subtitle: 'Le CHECK-OUT',
+                description: 'Extras, Litiges VOD, Casse matériel, Remises et Encaissement.',
+                icon: '💳',
+                color: 'bg-emerald-600',
+                steps: STEPS_MODULE_2,
+                seedReservations: RES_MODULE_2,
+                seedClients: CLI_MODULE_2
+            },
+            {
+                id: 'mod3',
+                title: 'Module 3 : Litiges',
+                subtitle: 'La plainte',
+                description: 'Réagissez à un dégât des eaux, délogez le client et compensez.',
+                icon: '🔧',
+                color: 'bg-amber-600',
+                steps: STEPS_MODULE_3,
+                seedReservations: RES_MODULE_3,
+                seedClients: CLI_MODULE_3
+            }
+        ];
+
+        // ----------------------------------------------------------------------
+        // UI COMPONENTS
+        // ----------------------------------------------------------------------
+
+        const Clock = ({ simulatedTime }) => {
+            const [time, setTime] = useState(new Date());
+
+            useEffect(() => {
+                if (simulatedTime) {
+                    setTime(new Date(simulatedTime));
+                } else {
+                    setTime(new Date());
+                }
+                
+                const timer = setInterval(() => {
+                setTime(prev => new Date(prev.getTime() + 1000));
+                }, 1000);
+
+                return () => clearInterval(timer);
+            }, [simulatedTime]);
+
+            return (
+                <div className="flex flex-col items-end border-r border-slate-200 pr-6 mr-6 hidden md:flex min-w-[140px]">
+                <span className="text-2xl font-mono font-bold text-slate-700 leading-none">
+                    {time.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+                <span className="text-xs text-slate-400 uppercase font-bold tracking-wider">
+                    {time.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                </span>
+                </div>
+            );
+        };
+
+        const LabDraLogo = ({ className = "", large = false }) => {
+            return (
+                <div className={`flex items-center gap-3 ${className}`}>
+                    <div className={`relative flex items-center justify-center bg-gradient-to-tr from-indigo-600 via-indigo-700 to-violet-600 text-white rounded-2xl shadow-xl shadow-indigo-500/20 transform hover:rotate-3 transition-transform ${large ? 'w-24 h-24' : 'w-10 h-10'}`}>
+                        <div className="absolute inset-0 bg-white opacity-10 rounded-2xl blur-[1px]"></div>
+                        <svg className={`${large ? 'w-14 h-14' : 'w-6 h-6'} relative z-10 drop-shadow-md`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z" />
+                        </svg>
+                    </div>
+                    {!large ? (
+                        <div className="flex flex-col">
+                            <span className="font-black text-slate-900 text-xl leading-none tracking-tight">LAB-DRA</span>
+                            <span className="text-[9px] font-medium text-indigo-600 uppercase tracking-[0.25em] leading-none mt-1">Academy</span>
+                        </div>
+                    ) : (
+                        <div className="flex flex-col text-left">
+                            <span className="font-black text-slate-900 text-4xl leading-none tracking-tighter">LAB-DRA</span>
+                            <span className="text-sm font-semibold text-indigo-600 uppercase tracking-[0.4em] leading-none mt-2">Academy</span>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const SatisfactionGauge = ({ score }) => {
+            return (
+                <div className="bg-slate-800 p-4 rounded-xl border border-slate-700 shadow-inner mb-6">
+                    <div className="flex justify-between items-center mb-2">
+                        <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Satisfaction Client</span>
+                        <span className={`text-lg font-bold ${score < 4 ? 'text-red-500' : 'text-white'}`}>{score}/10</span>
+                    </div>
+                    <div className="h-3 bg-slate-900 rounded-full overflow-hidden border border-slate-600 relative">
+                        <div style={{width: `${Math.max(0, Math.min(100, score * 10))}%`}} className={`h-full transition-all duration-700 ease-out ${getSatisfactionColor(score)}`}></div>
+                    </div>
+                    <p className={`text-xs mt-2 font-medium italic transition-colors duration-300 ${score < 4 ? 'text-red-400' : 'text-slate-400'}`}>
+                        "{getSatisfactionComment(score)}"
+                    </p>
+                </div>
+            );
+        };
+
+        const ScenarioSidebar = ({ step, totalSteps, currentQcmAnswers, onAnswerQcm, satisfaction }) => {
+            const decisionId = 9999000 + step.id; 
+            return (
+                <div className="w-full md:w-96 bg-slate-900 text-white flex-shrink-0 flex flex-col h-full overflow-y-auto border-r border-slate-700 shadow-2xl">
+                <div className="p-6">
+                    <SatisfactionGauge score={satisfaction} />
+                    
+                    <div className="flex items-center gap-3 mb-6">
+                        <div className="bg-indigo-600 text-xs font-bold px-2 py-1 rounded text-white shadow-lg shadow-indigo-500/20">NIVEAU {step.id + 1}</div>
+                        <h2 className="text-lg font-bold text-white leading-tight">{step.title}</h2>
+                    </div>
+                    <div className="mb-6 relative">
+                        <div className="absolute left-0 top-0 bottom-0 w-1 bg-indigo-50 rounded-full"></div>
+                        <div className="pl-4">
+                            <p className="text-slate-400 text-sm mb-2 uppercase font-semibold">Situation</p>
+                            <p className="text-slate-200 leading-relaxed text-sm mb-3">{step.description}</p>
+                            <div className="bg-slate-800 p-3 rounded-br-xl rounded-tr-xl border-l-2 border-indigo-500 italic text-indigo-200 text-sm">"{step.dialogue}"</div>
+                        </div>
+                    </div>
+                    <div className="bg-amber-900/20 border border-amber-700/50 p-4 rounded-lg mb-8">
+                        <h3 className="text-amber-500 font-bold text-sm uppercase mb-2 flex items-center gap-2">
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 0-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" /></svg>
+                            Mission PMS
+                        </h3>
+                        <p className="text-amber-100 text-sm font-medium">{step.task}</p>
+                    </div>
+                    {step.qcms.length > 0 && (
+                    <div className="space-y-6 mb-8 border-b border-slate-700 pb-8">
+                        <h3 className="text-indigo-400 text-sm font-bold uppercase flex items-center gap-2">
+                            <span className="text-lg">🧠</span> Quiz Connaissances
+                        </h3>
+                        {step.qcms.map((qcm) => (
+                            <div key={qcm.id} className="animate-fade-in">
+                                <p className="text-sm font-bold text-white mb-3">{qcm.question}</p>
+                                <div className="space-y-2">
+                                    {qcm.options.map((opt) => {
+                                        const isAnswered = currentQcmAnswers[qcm.id] !== undefined;
+                                        return (
+                                            <button key={opt.id} disabled={isAnswered} onClick={() => onAnswerQcm(qcm.id, opt.isCorrect, qcm)}
+                                                className={`w-full text-left p-3 rounded-lg text-sm transition-all border shadow-sm relative overflow-hidden ${isAnswered ? (opt.isCorrect ? 'bg-indigo-900/40 border-indigo-500 text-indigo-100' : 'bg-red-900/20 border-red-800 text-slate-400 opacity-75') : 'bg-slate-800 border-slate-600 hover:border-slate-500 text-slate-200'}`}>
+                                                {isAnswered && opt.isCorrect && <span className="absolute right-2 top-2 text-indigo-400">✓</span>}
+                                                {isAnswered && !opt.isCorrect && <span className="absolute right-2 top-2 text-red-500">✗</span>}
+                                                <div className="pr-4">{opt.text}</div>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    )}
+                    <div className="space-y-4 bg-slate-800/50 p-4 rounded-xl border border-slate-700">
+                        <h3 className="text-emerald-400 text-sm font-bold uppercase flex items-center gap-2">
+                            <span className="text-lg">⚖️</span> Décision Finale
+                        </h3>
+                        <div className="animate-fade-in">
+                            <p className="text-sm font-bold text-white mb-3">{step.decision.question}</p>
+                            <div className="space-y-2">
+                                {step.decision.options.map((opt) => {
+                                    const isAnswered = currentQcmAnswers[decisionId] !== undefined;
+                                    return (
+                                        <button key={opt.id} disabled={isAnswered} onClick={() => onAnswerQcm(decisionId, opt.isCorrect, step.decision)}
+                                            className={`w-full text-left p-4 rounded-lg text-sm transition-all border shadow-sm relative overflow-hidden group ${isAnswered ? (opt.isCorrect ? 'bg-emerald-900/40 border-emerald-500 text-emerald-100' : 'bg-red-900/20 border-red-800 text-slate-400 opacity-75') : 'bg-slate-700 border-slate-600 hover:border-emerald-400 hover:bg-slate-600 text-white font-medium'}`}>
+                                            {isAnswered && opt.isCorrect && <span className="absolute right-2 top-2 text-emerald-500">✓</span>}
+                                            {isAnswered && !opt.isCorrect && <span className="absolute right-2 top-2 text-red-500">✗</span>}
+                                            <div className="pr-6">{opt.text}</div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                </div>
+            );
+        };
+
+        const ResultsTable = ({ reservations, onSelect, selectedId, onShowDetails }) => {
+            if (reservations.length === 0) {
+                return (
+                <div className="flex flex-col items-center justify-center h-48 bg-slate-50 border-2 border-dashed border-slate-300 rounded-lg text-slate-400">
+                    <p>Aucune réservation trouvée.</p>
+                    <span className="text-sm mt-1">Essayez d'autres filtres ou vérifiez le CRM.</span>
+                </div>
+                );
+            }
+            return (
+                <div className="overflow-x-auto border border-slate-200 rounded-lg shadow-sm bg-white">
+                <table className="min-w-full divide-y divide-slate-200">
+                    <thead className="bg-slate-50">
+                    <tr>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Nom du Client</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Dates</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Canal</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Statut</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-slate-500 uppercase tracking-wider">Chambre</th>
+                        <th className="px-6 py-3 text-right text-xs font-medium text-slate-500 uppercase tracking-wider">Actions</th>
+                    </tr>
+                    </thead>
+                    <tbody className="bg-white divide-y divide-slate-200">
+                    {reservations.map((res) => (
+                        <tr key={res.id} onClick={() => onSelect(res)} className={`transition-colors ${selectedId === res.id ? 'bg-indigo-50 border-l-4 border-indigo-500' : 'hover:bg-slate-50'}`}>
+                        <td className="px-6 py-4 whitespace-nowrap font-medium text-slate-900 cursor-pointer">{res.guestName}</td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600">{res.checkIn} → {res.checkOut}</td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-600"><span className="px-2 py-1 bg-slate-100 rounded text-xs font-semibold border border-slate-200">{res.channel}</span></td>
+                        <td className="px-6 py-4 whitespace-nowrap"><span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${res.status.includes('En attente') ? 'bg-amber-100 text-amber-800' : res.status.includes('Confirmée') ? 'bg-green-100 text-green-800' : res.status.includes('Annulée') ? 'bg-red-100 text-red-800' : res.status.includes('Parti') ? 'bg-gray-100 text-gray-600' : res.status.includes('Arrivé') ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-800'}`}>{res.status}</span></td>
+                        <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">{res.roomType}</td>
+                        <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <button onClick={(e) => { e.stopPropagation(); onShowDetails(res); }} className="text-indigo-600 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 px-3 py-1 rounded transition-colors">Détails</button>
+                        </td>
+                        </tr>
+                    ))}
+                    </tbody>
+                </table>
+                </div>
+            );
+        };
+
+        const RoomPlanModal = ({ onClose, rooms, onUpdateStatus, onMakeKey, onSecurityCheck, onClean }) => {
+            const getStatusColor = (status) => {
+                switch(status) {
+                    case RoomStatus.CLEAN: return 'bg-green-100 text-green-800 border-green-200';
+                    case RoomStatus.DIRTY: return 'bg-orange-100 text-orange-800 border-orange-200';
+                    case RoomStatus.INSPECTED: return 'bg-emerald-100 text-emerald-800 border-emerald-300 ring-1 ring-emerald-400';
+                    case RoomStatus.OOO: return 'bg-red-100 text-red-800 border-red-200';
+                    default: return 'bg-slate-100 text-slate-800';
+                }
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-fade-in backdrop-blur-sm">
+                    <div className="bg-white rounded-xl shadow-2xl max-w-4xl w-full flex flex-col max-h-[90vh]">
+                        <div className="p-6 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl">
+                            <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
+                                <span>🛏️</span> État des Chambres (Housekeeping)
+                            </h2>
+                            <button onClick={onClose} className="text-slate-400 hover:text-slate-600 transition-colors">✕</button>
+                        </div>
+                        <div className="p-8 overflow-y-auto bg-slate-50/50">
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {Object.values(rooms).map((room) => (
+                                    <div key={room.number} className="bg-white p-4 rounded-lg shadow-sm border border-slate-200 flex flex-col gap-3">
+                                        <div className="flex justify-between items-center">
+                                            <span className="text-lg font-bold text-slate-800">Ch. {room.number}</span>
+                                            <span className="text-xs text-slate-500 font-medium uppercase">{room.type}</span>
+                                        </div>
+                                        <div className={`px-3 py-1.5 rounded-md text-sm font-bold border text-center ${getStatusColor(room.status)}`}>
+                                            {room.status}
+                                        </div>
+                                        <select 
+                                            value={room.status} 
+                                            onChange={(e) => onUpdateStatus(room.number, e.target.value)}
+                                            className="mt-1 block w-full rounded-md border-slate-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm p-2 border"
+                                        >
+                                            {Object.values(RoomStatus).map((status) => (
+                                                <option key={status} value={status}>{status}</option>
+                                            ))}
+                                        </select>
+                                        <div className="flex gap-2 mt-2">
+                                            <button onClick={() => onMakeKey(room.number)} className="flex-1 flex items-center justify-center gap-1 py-2 bg-amber-50 text-amber-700 font-bold text-xs border border-amber-200 rounded hover:bg-amber-100 transition-colors">
+                                                🔑 Clé
+                                            </button>
+                                            <button onClick={() => onSecurityCheck(room.number)} className="flex-1 flex items-center justify-center gap-1 py-2 bg-slate-800 text-white font-bold text-xs border border-slate-700 rounded hover:bg-slate-700 transition-colors">
+                                                👮 Sécu
+                                            </button>
+                                            <button onClick={() => onClean(room.number)} className="flex-1 flex items-center justify-center gap-1 py-2 bg-indigo-50 text-indigo-700 font-bold text-xs border border-indigo-200 rounded hover:bg-indigo-100 transition-colors">
+                                                🧹 Nettoyage
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="p-6 border-t border-slate-200 bg-slate-50 rounded-b-xl flex justify-end">
+                            <button onClick={onClose} className="px-6 py-2 bg-slate-800 text-white rounded hover:bg-slate-700 font-medium">Fermer</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const GiftModal = ({ onClose, onSendGift }) => {
+            const gifts = [
+                { id: 'gift_breakfast', name: 'Petit-Déjeuner', icon: '🥐', value: '15€' },
+                { id: 'gift_champagne', name: 'Bouteille de Bulles', icon: '🍾', value: '60€' },
+                { id: 'gift_dinner', name: 'Repas / Dîner', icon: '🍽️', value: '40€' },
+                { id: 'gift_spa', name: 'Accès Spa', icon: '🧖‍♀️', value: '30€' }
+            ];
+
+            return (
+                <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 animate-fade-in backdrop-blur-sm">
+                    <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full flex flex-col overflow-hidden transform scale-100 transition-all">
+                        <div className="bg-gradient-to-r from-pink-500 to-rose-600 p-6 flex justify-between items-center text-white">
+                            <h2 className="text-xl font-bold flex items-center gap-2"><span>🎁</span> Offrir un Cadeau Client</h2>
+                            <button onClick={onClose} className="text-white/80 hover:text-white transition-colors">✕</button>
+                        </div>
+                        <div className="p-6 bg-slate-50">
+                            <p className="text-sm text-slate-600 mb-4">Sélectionnez une attention pour le client. Cela améliorera sa satisfaction mais impactera le coût (offert).</p>
+                            <div className="grid grid-cols-2 gap-4">
+                                {gifts.map(gift => (
+                                    <button key={gift.id} onClick={() => onSendGift(gift)} className="flex flex-col items-center justify-center p-4 bg-white border border-slate-200 rounded-xl hover:border-pink-400 hover:shadow-lg hover:-translate-y-1 transition-all group">
+                                        <div className="text-4xl mb-2 group-hover:scale-110 transition-transform">{gift.icon}</div>
+                                        <span className="font-bold text-slate-800">{gift.name}</span>
+                                        <span className="text-xs text-slate-400 line-through decoration-pink-500">Val. {gift.value}</span>
+                                        <span className="text-xs font-bold text-pink-600 uppercase mt-1">Gratuit</span>
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <div className="p-4 border-t border-slate-200 bg-white flex justify-end">
+                            <button onClick={onClose} className="px-4 py-2 text-slate-500 hover:bg-slate-100 rounded font-medium">Annuler</button>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const CalendarModal = ({ onClose, availability, reservations, onMakeReservation, prefilledClient }) => {
+            const [bookingData, setBookingData] = useState(null);
+            const [guestName, setGuestName] = useState('');
+            const [selectedRoomNumber, setSelectedRoomNumber] = useState('');
+            
+            const ROOM_INVENTORY = { standard: ['101', '102', '103', '104', '105', '106'], deluxe: ['201', '202', '203'], suite: ['301'] };
+            
+            const getAvailableRoomNumbers = (date, type) => {
+                const allRooms = ROOM_INVENTORY[type];
+                const bookedRooms = reservations.filter(res => res.checkIn <= date && date < res.checkOut && res.roomNumber && !res.status.includes('Annulée') && !res.status.includes('Parti')).map(res => res.roomNumber);
+                return allRooms.filter(room => !bookedRooms.includes(room));
+            };
+
+            const handleCellClick = (date, type, count) => {
+                if (count > 0) {
+                setBookingData({ date, type, open: true });
+                setGuestName(prefilledClient ? prefilledClient.fullName : '');
+                setSelectedRoomNumber('');
+                }
+            };
+
+            const handleConfirmBooking = (e) => {
+                e.preventDefault();
+                if (!bookingData || !guestName || !selectedRoomNumber) return;
+                const checkInDate = new Date(bookingData.date);
+                const checkOutDate = new Date(checkInDate);
+                checkOutDate.setDate(checkOutDate.getDate() + 1);
+                const checkOutStr = checkOutDate.toISOString().split('T')[0];
+                const newRes = {
+                id: `res-walkin-${Date.now()}`,
+                guestName: guestName,
+                checkIn: bookingData.date,
+                checkOut: checkOutStr,
+                channel: 'Passage (Walk-in)',
+                status: 'Confirmée',
+                roomType: bookingData.type.charAt(0).toUpperCase() + bookingData.type.slice(1),
+                roomNumber: selectedRoomNumber,
+                price: bookingData.type === 'standard' ? 100 : bookingData.type === 'deluxe' ? 150 : 250,
+                charges: []
+                };
+                onMakeReservation(newRes);
+                setBookingData(null);
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-fade-in">
+                <div className="bg-white rounded-xl shadow-2xl max-w-5xl w-full flex flex-col max-h-[90vh] relative">
+                    <div className="p-6 border-b border-slate-200 flex justify-between items-center bg-slate-50 rounded-t-xl">
+                    <div>
+                        <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">Calendrier & Réservations</h2>
+                        {prefilledClient && <p className="text-sm text-indigo-600 font-medium mt-1">Mode réservation pour : {prefilledClient.fullName}</p>}
+                    </div>
+                    <button onClick={onClose} className="text-slate-400 hover:text-slate-600 transition-colors">✕</button>
+                    </div>
+                    <div className="p-8 overflow-y-auto">
+                    <div className="overflow-hidden border border-slate-200 rounded-lg shadow-sm">
+                        <table className="min-w-full divide-y divide-slate-200">
+                        <thead className="bg-slate-100">
+                            <tr>
+                            <th className="px-6 py-4 text-left text-xs font-bold text-slate-500 uppercase tracking-wider">Date</th>
+                            <th className="px-6 py-4 text-center text-xs font-bold text-slate-500 uppercase tracking-wider">Standard</th>
+                            <th className="px-6 py-4 text-center text-xs font-bold text-slate-500 uppercase tracking-wider">Deluxe</th>
+                            <th className="px-6 py-4 text-center text-xs font-bold text-slate-500 uppercase tracking-wider">Suite</th>
+                            <th className="px-6 py-4 text-center text-xs font-bold text-slate-500 uppercase tracking-wider">Total Libre</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-slate-200">
+                            {availability.map((day) => {
+                            const total = day.standard + day.deluxe + day.suite;
+                            const isLow = total < 3;
+                            return (
+                                <tr key={day.date} className="hover:bg-slate-50 transition-colors">
+                                <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-slate-900 border-r border-slate-100">{new Date(day.date).toLocaleDateString('fr-FR')}</td>
+                                {['standard', 'deluxe', 'suite'].map((type) => {
+                                    const count = day[type];
+                                    return (
+                                    <td key={type} onClick={() => handleCellClick(day.date, type, count)} className={`px-6 py-4 whitespace-nowrap text-center text-sm font-bold border-r border-slate-50 transition-all ${count === 0 ? 'text-red-300 cursor-not-allowed bg-red-50/30' : 'text-indigo-600 cursor-pointer hover:bg-indigo-100 hover:scale-110'}`}>{count}{count > 0 && <span className="ml-1 text-[10px] text-indigo-400 font-normal">libre</span>}</td>
+                                    );
+                                })}
+                                <td className="px-6 py-4 whitespace-nowrap text-center"><span className={`px-3 py-1 rounded-full text-xs font-bold ${isLow ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}`}>{total} dispo</span></td>
+                                </tr>
+                            );
+                            })}
+                        </tbody>
+                        </table>
+                    </div>
+                    <div className="mt-6 flex items-start gap-4 p-4 bg-indigo-50 text-indigo-800 rounded-lg text-sm border border-indigo-100">
+                        <span className="text-xl">💡</span><div><strong>Nouvelle fonctionnalité :</strong> Cliquez directement sur un chiffre bleu (disponibilité) pour créer une réservation, <strong>puis sélectionnez un N° de chambre précis.</strong></div>
+                    </div>
+                    </div>
+                    <div className="p-6 border-t border-slate-200 bg-slate-50 rounded-b-xl flex justify-end"><button onClick={onClose} className="px-6 py-2 bg-slate-800 text-white rounded hover:bg-slate-700 font-medium">Fermer</button></div>
+                    {bookingData && (
+                    <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50 rounded-xl">
+                        <div className="bg-white p-8 rounded-xl shadow-2xl w-full max-w-md border-t-8 border-indigo-600 animate-slide-up">
+                            <h3 className="text-xl font-bold text-slate-800 mb-1">Nouvelle Réservation</h3>
+                            <p className="text-sm text-slate-500 mb-6">Saisie rapide & Attribution Chambre</p>
+                            <form onSubmit={handleConfirmBooking} className="space-y-4">
+                                <div className="grid grid-cols-2 gap-4 bg-slate-50 p-3 rounded border border-slate-200">
+                                    <div><label className="text-xs font-bold text-slate-400 uppercase">Date</label><div className="font-medium text-slate-800">{bookingData.date}</div></div>
+                                    <div><label className="text-xs font-bold text-slate-400 uppercase">Type</label><div className="font-medium text-slate-800 capitalize">{bookingData.type}</div></div>
+                                </div>
+                                <div><label className="block text-sm font-bold text-slate-700 mb-1">Nom du Client</label><input required type="text" className="w-full border p-2 rounded focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="Ex: Jean Dupont" value={guestName} onChange={e => setGuestName(e.target.value)} autoFocus /></div>
+                                <div>
+                                    <label className="block text-sm font-bold text-slate-700 mb-1">Attribuer Numéro de Chambre <span className="text-red-500">*</span></label>
+                                    <select required className="w-full border p-2 rounded bg-white focus:ring-2 focus:ring-indigo-500 outline-none font-mono text-slate-800" value={selectedRoomNumber} onChange={e => setSelectedRoomNumber(e.target.value)}>
+                                        <option value="">-- Sélectionner un N° --</option>
+                                        {getAvailableRoomNumbers(bookingData.date, bookingData.type).map(room => (
+                                            <option key={room} value={room}>Chambre {room}</option>
+                                        ))}
+                                    </select>
+                                    <p className="text-xs text-slate-400 mt-1">Liste des chambres libres pour ce type.</p>
+                                </div>
+                                <div className="flex gap-3 pt-4"><button type="button" onClick={() => setBookingData(null)} className="flex-1 py-2 text-slate-500 hover:bg-slate-100 rounded font-medium">Annuler</button><button type="submit" className="flex-1 py-2 bg-indigo-600 text-white rounded font-bold hover:bg-indigo-700 shadow-lg">Confirmer</button></div>
+                            </form>
+                        </div>
+                    </div>
+                    )}
+                </div>
+                </div>
+            );
+        };
+
+        const BillingModal = ({ onClose, onAddCharge }) => {
+            const [description, setDescription] = useState('');
+            const [amount, setAmount] = useState('');
+            const [category, setCategory] = useState('MISC');
+            const presets = [ 
+                { label: 'Petit-Déjeuner', price: 15, cat: 'FOOD' }, 
+                { label: 'Minibar: Coca', price: 4, cat: 'MINIBAR' }, 
+                { label: 'Minibar: Eau', price: 3, cat: 'MINIBAR' }, 
+                { label: 'Dégradations', price: 50, cat: 'MISC' }, 
+                { label: 'Late Check-out', price: 50, cat: 'ROOM' },
+                { label: 'Supplément Surclassement', price: 30, cat: 'ROOM' },
+                { label: 'Remboursement', price: -10, cat: 'MISC' }, 
+                { label: 'Remise Commerciale', price: -15, cat: 'ROOM' }
+            ];
+            const applyPreset = (p) => { setDescription(p.label); setAmount(p.price.toString()); setCategory(p.cat); };
+            const handleSubmit = (e) => { e.preventDefault(); if (!description || !amount) return; onAddCharge({ description, amount: parseFloat(amount), category }); onClose(); };
+            return (
+                <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4 animate-fade-in">
+                <div className="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden">
+                    <div className="bg-slate-800 text-white p-4 flex justify-between items-center"><h3 className="font-bold text-lg">Ajouter une Ligne de Facturation</h3><button onClick={onClose} className="text-slate-400 hover:text-white">✕</button></div>
+                    <div className="p-6">
+                        <div className="mb-6 grid grid-cols-2 gap-2">{presets.map((p, i) => (<button key={i} type="button" onClick={() => applyPreset(p)} className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 px-3 rounded border border-slate-300 transition-colors text-left truncate">{p.label} ({p.price > 0 ? '+' : ''}{p.price}€)</button>))}</div>
+                        <form onSubmit={handleSubmit} className="space-y-4">
+                            <div><label className="block text-xs font-bold text-slate-500 uppercase mb-1">Description</label><input type="text" className="w-full border p-2 rounded focus:ring-2 focus:ring-indigo-500 outline-none" value={description} onChange={e => setDescription(e.target.value)} placeholder="Ex: Coca-Cola, Dégât des eaux..." /></div>
+                            <div className="grid grid-cols-2 gap-4">
+                                <div><label className="block text-xs font-bold text-slate-500 uppercase mb-1">Montant (€)</label><input type="number" step="0.01" className="w-full border p-2 rounded focus:ring-2 focus:ring-indigo-500 outline-none" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" /></div>
+                                <div><label className="block text-xs font-bold text-slate-500 uppercase mb-1">Catégorie</label><select className="w-full border p-2 rounded bg-white" value={category} onChange={e => setCategory(e.target.value)}><option value="ROOM">Hébergement</option><option value="FOOD">Restauration</option><option value="MINIBAR">Minibar</option><option value="MISC">Divers</option></select></div>
+                            </div>
+                            <div className="pt-4 flex justify-end gap-2"><button type="button" onClick={onClose} className="px-4 py-2 text-slate-500 hover:bg-slate-50 rounded">Annuler</button><button type="submit" className="px-6 py-2 bg-emerald-600 text-white font-bold rounded hover:bg-emerald-700 shadow-md">Ajouter</button></div>
+                        </form>
+                    </div>
+                </div>
+                </div>
+            );
+        };
+
+        const InvoiceModal = ({ reservation, onClose, onPay }) => {
+            const total = reservation.charges.reduce((acc, curr) => acc + curr.amount, 0);
+            return (
+                <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 animate-fade-in backdrop-blur-sm">
+                <div className="bg-white shadow-2xl max-w-2xl w-full min-h-[600px] flex flex-col relative print-mode">
+                    <div className="absolute inset-0 pointer-events-none opacity-50 bg-[url('https://www.transparenttextures.com/patterns/paper.png')]"></div>
+                    <div className="p-8 flex-1 relative z-10">
+                        <div className="flex justify-between items-start border-b-2 border-slate-800 pb-6 mb-8">
+                            <div><LabDraLogo className="mb-2" /><p className="text-xs text-slate-500">12 Avenue des Champs-Élysées<br/>75008 Paris, France<br/>Tél: +33 1 00 00 00 00</p></div>
+                            <div className="text-right"><h1 className="text-2xl font-serif font-bold text-slate-800 uppercase tracking-widest">Facture</h1><p className="text-slate-500 text-sm mt-1">N° FAC-{Math.floor(Math.random() * 10000)}</p><p className="text-slate-500 text-sm">Date: {new Date().toLocaleDateString()}</p></div>
+                        </div>
+                        <div className="flex justify-between mb-8 bg-slate-50 p-4 rounded border border-slate-100">
+                            <div><p className="text-xs font-bold text-slate-400 uppercase">Client</p><p className="font-bold text-lg text-slate-800">{reservation.guestName}</p>{reservation.email && <p className="text-sm text-slate-600">{reservation.email}</p>}</div>
+                            <div className="text-right"><p className="text-xs font-bold text-slate-400 uppercase">Détails Séjour</p><p className="text-sm text-slate-600">Chambre: <span className="font-bold text-slate-800">{reservation.roomNumber || 'Non assignée'}</span></p><p className="text-sm text-slate-600">Arrivée: {reservation.checkIn}</p><p className="text-sm text-slate-600">Départ: {reservation.checkOut}</p></div>
+                        </div>
+                        <table className="w-full mb-8">
+                            <thead><tr className="border-b border-slate-300"><th className="text-left py-2 text-xs font-bold text-slate-500 uppercase">Date</th><th className="text-left py-2 text-xs font-bold text-slate-500 uppercase">Description</th><th className="text-right py-2 text-xs font-bold text-slate-500 uppercase">Montant</th></tr></thead>
+                            <tbody className="divide-y divide-slate-100">{reservation.charges.map((charge) => (<tr key={charge.id}><td className="py-3 text-sm text-slate-500">{charge.date}</td><td className="py-3 text-sm font-medium text-slate-700">{charge.description}</td><td className={`py-3 text-right text-sm font-mono ${charge.amount < 0 ? 'text-green-600' : 'text-slate-800'}`}>{charge.amount.toFixed(2)} €</td></tr>))}{reservation.charges.length === 0 && (<tr><td colSpan={3} className="py-8 text-center text-slate-400 italic">Aucune transaction enregistrée.</td></tr>)}</tbody>
+                        </table>
+                        <div className="flex justify-end"><div className="w-1/2"><div className="flex justify-between py-2 border-t border-slate-300"><span className="font-bold text-slate-600">Total HT</span><span className="font-mono">{(total * 0.9).toFixed(2)} €</span></div><div className="flex justify-between py-2 border-b border-slate-800 mb-2"><span className="font-bold text-slate-600">TVA (10%)</span><span className="font-mono">{(total * 0.1).toFixed(2)} €</span></div><div className="flex justify-between py-2 bg-slate-800 text-white px-4 rounded"><span className="font-bold uppercase">Net à Payer</span><span className="font-bold font-mono text-lg">{total.toFixed(2)} €</span></div></div></div>
+                    </div>
+                    <div className="bg-slate-100 p-4 border-t border-slate-200 flex justify-between items-center z-20 rounded-b-xl">
+                        <div className="text-xs text-slate-400 italic">Ce document est une simulation à but pédagogique.</div>
+                        <div className="flex gap-3">
+                            <button onClick={onClose} className="px-4 py-2 text-slate-600 hover:bg-slate-200 rounded font-medium transition-colors">Fermer</button>
+                            <button onClick={onPay} className="px-6 py-2 bg-emerald-600 text-white font-bold rounded hover:bg-emerald-700 transition-colors shadow-lg flex items-center gap-2">
+                                <span>💳</span> Encaisser & Clôturer
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                </div>
+            );
+        };
+
+        const CRMModule = ({ clients, onLogAction, onReserve, onCreateClient }) => {
+            const [query, setQuery] = useState('');
+            const [results, setResults] = useState([]);
+            const [selectedClient, setSelectedClient] = useState(null);
+            const [showNewClientForm, setShowNewClientForm] = useState(false);
+            const [newClientData, setNewClientData] = useState({ fullName: '', email: '', phone: '', notes: '' });
+
+            const handleSearch = (e) => {
+                e.preventDefault();
+                const found = searchClients(clients, query);
+                setResults(found);
+                onLogAction('CRM_SEARCH', `Recherche CRM : ${query}, Trouvés : ${found.length}`);
+                setSelectedClient(null);
+            };
+
+            const handleCreateSubmit = (e) => {
+                e.preventDefault();
+                const newClient = {
+                    id: `cli-${Date.now()}`,
+                    fullName: newClientData.fullName,
+                    email: newClientData.email,
+                    phone: newClientData.phone,
+                    notes: newClientData.notes,
+                    historyCount: 0,
+                    tags: ['Nouveau'],
+                    company: ''
+                };
+                onCreateClient(newClient);
+                setShowNewClientForm(false);
+                setNewClientData({ fullName: '', email: '', phone: '', notes: '' });
+                setSelectedClient(newClient); 
+            };
+
+            return (
+                <div className="bg-white p-6 rounded-lg shadow border border-slate-200 h-full flex flex-col relative">
+                <div className="mb-4">
+                    <h3 className="text-lg font-bold text-slate-800 mb-2 flex items-center justify-between">
+                        <span className="flex items-center gap-2"><svg className="w-5 h-5 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg> CRM</span>
+                        <button onClick={() => setShowNewClientForm(!showNewClientForm)} className="text-xs bg-indigo-100 hover:bg-indigo-200 text-indigo-700 px-2 py-1 rounded font-bold border border-indigo-200 transition-colors">
+                            {showNewClientForm ? 'Annuler' : '➕ Nouveau Client'}
+                        </button>
+                    </h3>
+                    
+                    {showNewClientForm ? (
+                        <div className="mb-4 bg-indigo-50 p-4 rounded-lg border border-indigo-100 animate-slide-up">
+                            <h4 className="font-bold text-indigo-800 mb-3 text-sm">Créer une fiche client</h4>
+                            <form onSubmit={handleCreateSubmit} className="space-y-3">
+                                <input required className="w-full text-sm p-2 rounded border focus:ring-2 focus:ring-indigo-400 outline-none" placeholder="Nom Complet (ex: Jean Dupont)" value={newClientData.fullName} onChange={e => setNewClientData({...newClientData, fullName: e.target.value})} />
+                                <input required className="w-full text-sm p-2 rounded border focus:ring-2 focus:ring-indigo-400 outline-none" placeholder="Email" type="email" value={newClientData.email} onChange={e => setNewClientData({...newClientData, email: e.target.value})} />
+                                <input className="w-full text-sm p-2 rounded border focus:ring-2 focus:ring-indigo-400 outline-none" placeholder="Téléphone" value={newClientData.phone} onChange={e => setNewClientData({...newClientData, phone: e.target.value})} />
+                                <textarea className="w-full text-sm p-2 rounded border focus:ring-2 focus:ring-indigo-400 outline-none h-20 resize-none" placeholder="Notes / Préférences..." value={newClientData.notes} onChange={e => setNewClientData({...newClientData, notes: e.target.value})}></textarea>
+                                <button type="submit" className="w-full bg-indigo-600 text-white font-bold py-2 rounded text-sm hover:bg-indigo-700 shadow">Enregistrer Fiche</button>
+                            </form>
+                        </div>
+                    ) : (
+                        <form onSubmit={handleSearch} className="flex gap-2">
+                            <input type="text" className="flex-1 rounded border-slate-300 text-sm p-2 border focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="Nom, Email, Tél..." value={query} onChange={(e) => setQuery(e.target.value)} />
+                            <button type="submit" className="bg-indigo-600 text-white px-4 py-2 rounded text-sm hover:bg-indigo-700">Chercher</button>
+                        </form>
+                    )}
+                </div>
+                <div className="flex-1 overflow-y-auto">
+                    {results.length > 0 ? (
+                    <ul className="space-y-3">
+                        {results.map(client => (
+                        <li key={client.id} className={`p-3 rounded border cursor-pointer ${selectedClient?.id === client.id ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200 hover:bg-slate-50'}`} onClick={() => { setSelectedClient(client); onLogAction('CRM_VIEW_PROFILE', `Consulté : ${client.fullName}`); }}>
+                            <div className="flex justify-between items-start">
+                            <div><div className="font-bold text-slate-800">{client.fullName}</div><div className="text-xs text-slate-500">{client.email}</div></div>
+                            {client.tags.includes('Risque : No-Show') && <span className="bg-red-100 text-red-700 text-xs px-2 py-0.5 rounded-full font-bold">No-Show</span>}
+                            {client.tags.includes('VIP') && <span className="bg-amber-100 text-amber-700 text-xs px-2 py-0.5 rounded-full font-bold ml-1">VIP</span>}
+                            {client.tags.includes('Nouveau') && <span className="bg-green-100 text-green-700 text-xs px-2 py-0.5 rounded-full font-bold ml-1">New</span>}
+                            </div>
+                        </li>
+                        ))}
+                    </ul>
+                    ) : !showNewClientForm && (<div className="text-center text-slate-400 text-sm mt-4">Lancez une recherche pour voir les profils</div>)}
+                </div>
+                {selectedClient && !showNewClientForm && (
+                    <div className="mt-4 border-t border-slate-200 pt-4 bg-slate-50 p-4 rounded text-sm animate-fade-in shadow-inner relative">
+                    <h4 className="font-bold text-slate-700 mb-2 text-base border-b pb-1 flex justify-between">
+                        <span>Fiche Client : {selectedClient.fullName}</span>
+                    </h4>
+                    <div className="grid grid-cols-2 gap-2 mb-3">
+                        <div><span className="text-slate-500 block text-xs">Téléphone</span> {selectedClient.phone}</div>
+                        <div><span className="text-slate-500 block text-xs">Séjours</span> {selectedClient.historyCount}</div>
+                        <div><span className="text-slate-500 block text-xs">Dernier séjour</span> {selectedClient.lastStay || 'Jamais'}</div>
+                    </div>
+                    {selectedClient.dietaryRestrictions && <div className="mb-2 bg-orange-50 p-2 rounded border border-orange-100"><span className="text-orange-700 font-bold text-xs uppercase">Alimentation</span><p className="text-slate-800">{selectedClient.dietaryRestrictions}</p></div>}
+                    {selectedClient.preferences && <div className="mb-2 bg-indigo-50 p-2 rounded border border-indigo-100"><span className="text-indigo-700 font-bold text-xs uppercase">Préférences</span><p className="text-slate-800">{selectedClient.preferences}</p></div>}
+                    {selectedClient.culturalNotes && <div className="mb-2 bg-purple-50 p-2 rounded border border-purple-100"><span className="text-purple-700 font-bold text-xs uppercase">Culture / Langue</span><p className="text-slate-800">{selectedClient.culturalNotes}</p></div>}
+                    <div className="mt-2"><span className="text-slate-500 font-bold text-xs uppercase">Notes Internes</span><p className="text-slate-800 italic bg-white p-2 border rounded mt-1 text-xs">{selectedClient.notes}</p></div>
+                    <button onClick={() => onReserve(selectedClient)} className="w-full mt-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded shadow flex items-center justify-center gap-2 transition-colors">
+                        <span>📅</span> Réserver une chambre
+                    </button>
+                    </div>
+                )}
+                </div>
+            );
+        };
+
+        // ----------------------------------------------------------------------
+        // MAIN APP COMPONENT
+        // ----------------------------------------------------------------------
+
+        const RulesPage = ({ onBack }) => {
+            return (
+                <div className="min-h-screen bg-slate-50 p-6 md:p-12 flex flex-col items-center overflow-y-auto">
+                <div className="max-w-4xl w-full bg-white shadow-2xl rounded-2xl overflow-hidden animate-slide-up">
+                    <div className="bg-slate-900 p-8 text-white relative overflow-hidden">
+                    <div className="absolute top-0 right-0 p-8 opacity-10">
+                        <svg className="w-32 h-32" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>
+                    </div>
+                    <h1 className="text-3xl font-bold mb-2">Règles & Objectifs Pédagogiques</h1>
+                    <p className="text-slate-400">Comprendre le fonctionnement du simulateur Lab-Dra</p>
+                    </div>
+                    <div className="p-8 md:p-10 space-y-10 text-slate-700">
+                    
+                    <section>
+                        <h2 className="text-xl font-bold text-indigo-600 mb-4 flex items-center gap-2">
+                        <span className="bg-indigo-100 p-2 rounded-lg">🎯</span> Objectif du Simulateur
+                        </h2>
+                        <p className="leading-relaxed mb-4">
+                        Ce simulateur a pour but de vous entraîner à la <strong>gestion d'un PMS (Property Management System)</strong> hôtelier de type Opera ou Mews. Vous serez confronté à des situations réelles de réception : check-in complexes, gestion de conflits, facturation et imprévus.
+                        </p>
+                        <div className="bg-indigo-50 border-l-4 border-indigo-500 p-4 rounded text-sm text-indigo-800">
+                        <strong>Votre mission :</strong> Résoudre chaque situation en combinant <em>savoir-être</em> (décisions relationnelles) et <em>savoir-faire</em> (manipulation technique du logiciel).
+                        </div>
+                    </section>
+
+                    <section>
+                        <h2 className="text-xl font-bold text-emerald-600 mb-4 flex items-center gap-2">
+                        <span className="bg-emerald-100 p-2 rounded-lg">🕹️</span> Satisfaction Client
+                        </h2>
+                        <div className="bg-yellow-50 p-5 rounded-xl border border-yellow-200 mb-4">
+                            <div className="font-bold text-yellow-900 mb-2">Nouvelle Mécanique : La Jauge</div>
+                            <p className="text-sm text-yellow-800">
+                                Votre client a une barre de patience/satisfaction. Chaque bonne décision la maintient ou l'augmente. Chaque erreur technique ou relationnelle la fait baisser.
+                                <br/>
+                                <strong>Si la barre atteint 0, le client part : GAME OVER.</strong>
+                            </p>
+                        </div>
+                    </section>
+
+                    <section>
+                        <h2 className="text-xl font-bold text-amber-600 mb-4 flex items-center gap-2">
+                        <span className="bg-amber-100 p-2 rounded-lg">🛠️</span> Les Outils à Disposition
+                        </h2>
+                        <ul className="space-y-3">
+                        <li className="flex items-start gap-3">
+                            <span className="font-bold text-slate-900 w-32 shrink-0">🔍 Recherche</span>
+                            <span className="text-sm">Permet de filtrer les réservations par Nom, Date ou Canal. Indispensable pour retrouver un dossier.</span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                            <span className="font-bold text-slate-900 w-32 shrink-0">📅 Calendrier</span>
+                            <span className="text-sm">Affiche les disponibilités. Cliquez sur les cases bleues pour créer des réservations "Walk-in".</span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                            <span className="font-bold text-slate-900 w-32 shrink-0">👥 CRM</span>
+                            <span className="text-sm">Base de données clients. Contient l'historique et les préférences (VIP, Allergies, etc.).</span>
+                        </li>
+                        <li className="flex items-start gap-3">
+                            <span className="font-bold text-slate-900 w-32 shrink-0">💳 Facturation</span>
+                            <span className="text-sm">Gestion des extras, paiements et remboursements. Accessible uniquement si le client est "In-House".</span>
+                        </li>
+                        </ul>
+                    </section>
+
+                    </div>
+                    <div className="bg-slate-50 p-6 border-t border-slate-200 flex justify-center">
+                    <button onClick={onBack} className="px-8 py-3 bg-slate-800 text-white font-bold rounded-xl hover:bg-slate-700 shadow-lg transition-transform hover:-translate-y-1">
+                        Compris ! Retour au Menu
+                    </button>
+                    </div>
+                </div>
+                </div>
+            );
+        };
+
+        const SandboxEditor = ({ onClose, onSave }) => {
+            const [moduleData, setModuleData] = useState({
+                id: `custom-${Date.now()}`,
+                title: 'Nouveau Module',
+                subtitle: 'Scénario Perso',
+                description: 'Description du scénario...',
+                icon: '🎓',
+                color: 'bg-indigo-600',
+                steps: [],
+                seedReservations: [],
+                seedClients: []
+            });
+
+            const [activeTab, setActiveTab] = useState('INFO'); // INFO, DATA, STEPS
+            const [newStep, setNewStep] = useState({
+                title: '', description: '', dialogue: '', task: '', requiredAction: 'OTHER', qcms: [], decision: { id: 1, question: '', options: [], feedbackCorrect: '', feedbackIncorrect: '' }
+            });
+            
+            const [newRes, setNewRes] = useState({ guestName: 'Test Client', checkIn: '2025-12-12', checkOut: '2025-12-13', roomType: 'Standard', status: 'Confirmée', price: 100, roomNumber: '' });
+
+            const ACTION_TYPES = [
+                { value: 'SEARCH_FOUND', label: 'Recherche Trouvée' },
+                { value: 'COMPLETE_CHECKIN', label: 'Effectuer Check-In' },
+                { value: 'COMPLETE_CHECKOUT', label: 'Effectuer Check-Out' },
+                { value: 'CANCEL_RES', label: 'Annuler Réservation' },
+                { value: 'CREATE_WALKIN', label: 'Créer Walk-in (CRM+Res)' },
+                { value: 'CREATE_FUTURE', label: 'Créer Réservation Future' },
+                { value: 'ADD_CHARGE_BREAKFAST', label: 'Ajout Petit-Déjeuner' },
+                { value: 'ADD_CHARGE_MINIBAR', label: 'Ajout Minibar' },
+                { value: 'ADD_REFUND', label: 'Remboursement' },
+                { value: 'UPGRADE_AND_BILL', label: 'Surclassement & Facture' },
+                { value: 'PROCESS_PAYMENT', label: 'Paiement / Garantie CB' },
+                { value: 'MARK_ROOM_DIRTY', label: 'Mettre Chambre Sale' },
+                { value: 'MARK_ROOM_OOO', label: 'Mettre Chambre HS (OOO)' },
+                { value: 'CLEAN_ROOM', label: 'Nettoyer Chambre' },
+                { value: 'GIVE_GIFT', label: 'Offrir Cadeau' },
+                { value: 'OTHER', label: 'Autre (Justification Texte)' }
+            ];
+
+            const HOTEL_EMOJIS = [
+                "🏨", "🛎️", "🛏️", "🗝️", "💳", 
+                "🥐", "☕", "🥂", "🍽️", "🍹",
+                "🧹", "🔧", "🔥", "💧", "❄️",
+                "🤬", "👮", "💻", "📞", "👥",
+                "✈️", "🧳", "🚕", "🗺️", "🎓"
+            ];
+
+            const addStep = () => {
+                const step = {
+                    id: moduleData.steps.length,
+                    title: newStep.title || 'Étape ' + (moduleData.steps.length + 1),
+                    description: newStep.description || '',
+                    dialogue: newStep.dialogue || '',
+                    task: newStep.task || '',
+                    requiredAction: newStep.requiredAction || 'OTHER',
+                    targetId: newStep.targetId || '',
+                    qcms: newStep.qcms || [],
+                    decision: newStep.decision,
+                    virtualTime: '2025-12-12T12:00:00'
+                };
+                setModuleData({ ...moduleData, steps: [...moduleData.steps, step] });
+                setNewStep({ title: '', description: '', dialogue: '', task: '', requiredAction: 'OTHER', targetId: '', qcms: [], decision: { id: 1, question: '', options: [{id:'a', text:'Oui', isCorrect:true}, {id:'b', text:'Non', isCorrect:false}], feedbackCorrect: 'Bravo', feedbackIncorrect: 'Dommage' } });
+            };
+
+            const addSeedReservation = () => {
+                const res = {
+                    id: `res-seed-${Date.now()}`,
+                    guestName: newRes.guestName || 'Inconnu',
+                    checkIn: newRes.checkIn || '2025-12-12',
+                    checkOut: newRes.checkOut || '2025-12-13',
+                    channel: 'Direct',
+                    status: newRes.status || 'Confirmée',
+                    roomType: newRes.roomType || 'Standard',
+                    price: newRes.price || 100,
+                    charges: [],
+                    roomNumber: newRes.roomNumber || ''
+                };
+                setModuleData({ ...moduleData, seedReservations: [...moduleData.seedReservations, res] });
+            };
+
+            return (
+                <div className="fixed inset-0 bg-slate-100 z-[200] overflow-y-auto">
+                    <div className="max-w-5xl mx-auto bg-white min-h-screen shadow-2xl flex flex-col">
+                        <div className="bg-slate-900 text-white p-6 flex justify-between items-center sticky top-0 z-10">
+                            <div>
+                                <h2 className="text-2xl font-black uppercase tracking-tighter flex items-center gap-3">
+                                    <span className="bg-indigo-600 px-3 py-1 rounded text-sm">SANDBOX</span> Créateur de Module
+                                </h2>
+                            </div>
+                            <div className="flex gap-4">
+                                <button onClick={onClose} className="text-slate-400 hover:text-white font-bold">Annuler</button>
+                                <button onClick={() => onSave(moduleData)} className="bg-green-600 hover:bg-green-700 px-6 py-2 rounded font-bold shadow-lg">Sauvegarder Module</button>
+                            </div>
+                        </div>
+
+                        <div className="flex border-b border-slate-200 bg-slate-50 sticky top-[88px] z-10">
+                            <button onClick={() => setActiveTab('INFO')} className={`flex-1 py-4 font-bold uppercase text-xs tracking-widest ${activeTab === 'INFO' ? 'bg-white border-b-2 border-indigo-600 text-indigo-600' : 'text-slate-500'}`}>1. Infos Générales</button>
+                            <button onClick={() => setActiveTab('DATA')} className={`flex-1 py-4 font-bold uppercase text-xs tracking-widest ${activeTab === 'DATA' ? 'bg-white border-b-2 border-indigo-600 text-indigo-600' : 'text-slate-500'}`}>2. Données de Départ</button>
+                            <button onClick={() => setActiveTab('STEPS')} className={`flex-1 py-4 font-bold uppercase text-xs tracking-widest ${activeTab === 'STEPS' ? 'bg-white border-b-2 border-indigo-600 text-indigo-600' : 'text-slate-500'}`}>3. Scénario ({moduleData.steps.length} étapes)</button>
+                        </div>
+
+                        <div className="p-8 flex-1">
+                            {activeTab === 'INFO' && (
+                                <div className="space-y-6 max-w-2xl mx-auto">
+                                    <div>
+                                        <label className="block font-bold text-slate-700 mb-2">Titre du Module</label>
+                                        <input className="w-full border p-3 rounded" value={moduleData.title} onChange={e => setModuleData({...moduleData, title: e.target.value})} placeholder="Ex: Gestion de Crise" />
+                                    </div>
+                                    <div>
+                                        <label className="block font-bold text-slate-700 mb-2">Sous-titre</label>
+                                        <input className="w-full border p-3 rounded" value={moduleData.subtitle} onChange={e => setModuleData({...moduleData, subtitle: e.target.value})} placeholder="Ex: Incendie & Evacuation" />
+                                    </div>
+                                    <div>
+                                        <label className="block font-bold text-slate-700 mb-2">Description</label>
+                                        <textarea className="w-full border p-3 rounded h-32" value={moduleData.description} onChange={e => setModuleData({...moduleData, description: e.target.value})} />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block font-bold text-slate-700 mb-2">Icône (Emoji)</label>
+                                            <input className="w-full border p-3 rounded text-center text-2xl" value={moduleData.icon} onChange={e => setModuleData({...moduleData, icon: e.target.value})} />
+                                            <div className="mt-2 flex flex-wrap gap-2 justify-center bg-slate-50 p-2 rounded border border-slate-200">
+                                                {HOTEL_EMOJIS.map(emoji => (
+                                                    <button 
+                                                        key={emoji} 
+                                                        onClick={() => setModuleData({...moduleData, icon: emoji})}
+                                                        className={`text-xl p-2 rounded hover:bg-white hover:shadow transition-all ${moduleData.icon === emoji ? 'bg-white shadow ring-2 ring-indigo-500' : ''}`}
+                                                    >
+                                                        {emoji}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className="block font-bold text-slate-700 mb-2">Couleur Thème</label>
+                                            <select className="w-full border p-3 rounded bg-white" value={moduleData.color} onChange={e => setModuleData({...moduleData, color: e.target.value})}>
+                                                <option value="bg-indigo-600">Indigo (Bleu)</option>
+                                                <option value="bg-emerald-600">Emerald (Vert)</option>
+                                                <option value="bg-amber-600">Amber (Orange)</option>
+                                                <option value="bg-red-600">Red (Rouge)</option>
+                                                <option value="bg-purple-600">Purple (Violet)</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {activeTab === 'DATA' && (
+                                <div className="grid grid-cols-2 gap-8">
+                                    <div className="bg-slate-50 p-6 rounded-xl border border-slate-200">
+                                        <h3 className="font-bold text-lg mb-4 flex items-center gap-2"><span>🏨</span> Ajouter Réservation de Départ</h3>
+                                        <div className="space-y-3">
+                                            <input className="w-full border p-2 rounded text-sm" placeholder="Nom Client" value={newRes.guestName} onChange={e => setNewRes({...newRes, guestName: e.target.value})} />
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <input type="date" className="border p-2 rounded text-sm" value={newRes.checkIn} onChange={e => setNewRes({...newRes, checkIn: e.target.value})} />
+                                                <input type="date" className="border p-2 rounded text-sm" value={newRes.checkOut} onChange={e => setNewRes({...newRes, checkOut: e.target.value})} />
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <select className="border p-2 rounded text-sm" value={newRes.status} onChange={e => setNewRes({...newRes, status: e.target.value})}>
+                                                    <option>Confirmée</option><option>En attente (Sync OTA)</option><option>Arrivé (Check-In)</option><option>Annulée</option>
+                                                </select>
+                                                <input className="border p-2 rounded text-sm" placeholder="N° Chambre (opt)" value={newRes.roomNumber} onChange={e => setNewRes({...newRes, roomNumber: e.target.value})} />
+                                            </div>
+                                            <button onClick={addSeedReservation} className="w-full bg-indigo-600 text-white py-2 rounded font-bold hover:bg-indigo-700">Ajouter Réservation</button>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <h3 className="font-bold text-slate-700 mb-4">Réservations Configurées ({moduleData.seedReservations.length})</h3>
+                                        <div className="space-y-2 max-h-[400px] overflow-y-auto">
+                                            {moduleData.seedReservations.map((res, i) => (
+                                                <div key={i} className="p-3 border rounded flex justify-between items-center bg-white text-sm">
+                                                    <div>
+                                                        <span className="font-bold">{res.guestName}</span>
+                                                        <div className="text-xs text-slate-500">{res.status} • {res.roomType} {res.roomNumber && `• Ch. ${res.roomNumber}`}</div>
+                                                    </div>
+                                                    <button onClick={() => setModuleData({...moduleData, seedReservations: moduleData.seedReservations.filter((_, idx) => idx !== i)})} className="text-red-500 hover:text-red-700">Suppr.</button>
+                                                </div>
+                                            ))}
+                                            {moduleData.seedReservations.length === 0 && <p className="text-slate-400 italic text-sm">Aucune donnée. Le planning sera vide au démarrage.</p>}
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+
+                            {activeTab === 'STEPS' && (
+                                <div className="flex gap-8 h-full">
+                                    <div className="w-1/3 border-r pr-6 overflow-y-auto">
+                                        <h3 className="font-bold text-slate-700 mb-4">Liste des Étapes</h3>
+                                        <div className="space-y-2">
+                                            {moduleData.steps.map((step, i) => (
+                                                <div key={i} className="p-3 border rounded bg-white shadow-sm">
+                                                    <div className="font-bold text-sm text-indigo-700">Étape {i + 1}</div>
+                                                    <div className="font-medium">{step.title}</div>
+                                                    <div className="text-xs text-slate-500 truncate">{step.requiredAction}</div>
+                                                    <button onClick={() => setModuleData({...moduleData, steps: moduleData.steps.filter((_, idx) => idx !== i)})} className="text-red-500 text-xs mt-2 underline">Supprimer</button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                    <div className="flex-1 overflow-y-auto pl-2">
+                                        <h3 className="font-bold text-lg mb-4 text-indigo-600">Ajouter une Nouvelle Étape</h3>
+                                        <div className="space-y-4 bg-slate-50 p-6 rounded-xl border">
+                                            <input className="w-full border p-2 rounded" placeholder="Titre de l'étape" value={newStep.title} onChange={e => setNewStep({...newStep, title: e.target.value})} />
+                                            <textarea className="w-full border p-2 rounded h-20" placeholder="Description de la situation..." value={newStep.description} onChange={e => setNewStep({...newStep, description: e.target.value})} />
+                                            <input className="w-full border p-2 rounded italic" placeholder="Dialogue Client (ex: 'Bonjour, j'ai une réservation')" value={newStep.dialogue} onChange={e => setNewStep({...newStep, dialogue: e.target.value})} />
+                                            <div className="bg-amber-50 p-4 rounded border border-amber-100">
+                                                <label className="block font-bold text-amber-800 text-xs uppercase mb-1">Mission à accomplir</label>
+                                                <input className="w-full border p-2 rounded text-sm" value={newStep.task} onChange={e => setNewStep({...newStep, task: e.target.value})} placeholder="Ex: Trouvez la réservation et faites le check-in." />
+                                            </div>
+                                            
+                                            <div className="grid grid-cols-2 gap-4 bg-indigo-50 p-4 rounded border border-indigo-100">
+                                                <div>
+                                                    <label className="block font-bold text-indigo-800 text-xs uppercase mb-1">Action Requise pour Valider</label>
+                                                    <select className="w-full border p-2 rounded text-sm bg-white" value={newStep.requiredAction} onChange={e => setNewStep({...newStep, requiredAction: e.target.value})}>
+                                                        {ACTION_TYPES.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}
+                                                    </select>
+                                                </div>
+                                                <div>
+                                                    <label className="block font-bold text-indigo-800 text-xs uppercase mb-1">Cible (Optionnel)</label>
+                                                    <input className="w-full border p-2 rounded text-sm" placeholder="Ex: Nom Client, N° Chambre, Mot-clé..." value={newStep.targetId || ''} onChange={e => setNewStep({...newStep, targetId: e.target.value})} />
+                                                    <p className="text-[10px] text-slate-500 mt-1">Si renseigné, l'action doit être faite sur cet élément spécifique.</p>
+                                                </div>
+                                            </div>
+
+                                            <div className="border-t pt-4">
+                                                <h4 className="font-bold text-sm mb-2">Décision Finale (Question de fin d'étape)</h4>
+                                                <input className="w-full border p-2 rounded text-sm mb-2" placeholder="Question de décision..." value={newStep.decision?.question} onChange={e => setNewStep({...newStep, decision: {...newStep.decision, question: e.target.value}})} />
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    <input className="border p-2 rounded text-sm" placeholder="Bonne réponse" value={newStep.decision?.options?.[0]?.text} onChange={e => {
+                                                        const opts = [...(newStep.decision?.options || [])];
+                                                        opts[0] = { ...opts[0], text: e.target.value, isCorrect: true, id: 'a' };
+                                                        setNewStep({...newStep, decision: {...newStep.decision, options: opts}});
+                                                    }} />
+                                                    <input className="border p-2 rounded text-sm" placeholder="Mauvaise réponse" value={newStep.decision?.options?.[1]?.text} onChange={e => {
+                                                        const opts = [...(newStep.decision?.options || [])];
+                                                        opts[1] = { ...opts[1], text: e.target.value, isCorrect: false, id: 'b' };
+                                                        setNewStep({...newStep, decision: {...newStep.decision, options: opts}});
+                                                    }} />
+                                                </div>
+                                            </div>
+
+                                            <button onClick={addStep} className="w-full bg-slate-800 text-white py-3 rounded font-bold hover:bg-slate-700">Ajouter cette Étape au Scénario</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        function App() {
+            const BG_IMAGE_URL = "https://images.unsplash.com/photo-1566073771259-6a8506099945?q=80&w=2070&auto=format&fit=crop";
+            
+            // Etats globaux de l'application
+            const [appState, setAppState] = useState('SPLASH'); // SPLASH, MENU, PLAYING, RULES, GAME_OVER, FINAL_REPORT, LEVEL_SUCCESS, SANDBOX_EDITOR
+            
+            // Gestion des modules (Standard + Custom)
+            const [customModules, setCustomModules] = useState([]);
+            const [activeModuleIndex, setActiveModuleIndex] = useState(0);
+            const [isCustomModule, setIsCustomModule] = useState(false);
+
+            // Module actuellement joué
+            const activeModule = isCustomModule ? customModules[activeModuleIndex] : MODULES[activeModuleIndex];
+            const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
+            const activeLevel = activeModule?.steps?.[currentLevelIndex];
+
+            // Chargement des modules personnalisés au démarrage
+            useEffect(() => {
+                const saved = localStorage.getItem('labdra_custom_modules');
+                if (saved) {
+                    try {
+                        setCustomModules(JSON.parse(saved));
+                    } catch (e) {
+                        console.error("Erreur lors du chargement des modules personnalisés", e);
+                    }
+                }
+            }, []);
+
+            // Sauvegarde d'un nouveau module
+            const saveCustomModule = (newModule) => {
+                const updated = [...customModules, newModule];
+                setCustomModules(updated);
+                localStorage.setItem('labdra_custom_modules', JSON.stringify(updated));
+                setAppState('MENU');
+            };
+
+            // Suppression d'un module personnalisé
+            const deleteCustomModule = (e, id) => {
+                e.stopPropagation();
+                if (window.confirm("Voulez-vous vraiment supprimer ce module définitivement ?")) {
+                    setCustomModules(prev => {
+                        const updated = prev.filter(m => m.id !== id);
+                        localStorage.setItem('labdra_custom_modules', JSON.stringify(updated));
+                        return updated;
+                    });
+                }
+            };
+
+            // Etats du jeu (PMS)
+            const [satisfaction, setSatisfaction] = useState(6);
+            const [sessionErrors, setSessionErrors] = useState([]);
+            const [qcmAnswers, setQcmAnswers] = useState({});
+            const [pmsActionValid, setPmsActionValid] = useState(false);
+            const [failReason, setFailReason] = useState("");
+            
+            // Données PMS
+            const [filters, setFilters] = useState({ name: '', dateStart: '', dateEnd: '', channel: '', status: '', fuzzyMode: false });
+            const [reservations, setReservations] = useState([]);
+            const [clients, setClients] = useState([]);
+            const [searchResults, setSearchResults] = useState([]);
+            const [selectedReservation, setSelectedReservation] = useState(null);
+            const [bookingClient, setBookingClient] = useState(null);
+            const [rooms, setRooms] = useState(INITIAL_ROOMS);
+            
+            // Modales
+            const [showCRM, setShowCRM] = useState(false);
+            const [showCalendar, setShowCalendar] = useState(false);
+            const [showBilling, setShowBilling] = useState(false);
+            const [showInvoice, setShowInvoice] = useState(false);
+            const [showRoomPlan, setShowRoomPlan] = useState(false);
+            const [showGiftModal, setShowGiftModal] = useState(false);
+            const [showValidationModal, setShowValidationModal] = useState(false);
+            const [justification, setJustification] = useState('');
+            const [actionType, setActionType] = useState('OTHER');
+            const [detailModalClient, setDetailModalClient] = useState(null);
+
+            // Vérification Game Over
+            useEffect(() => {
+                if (satisfaction <= 0 && appState === 'PLAYING') {
+                    setFailReason("Le client a perdu patience. Game Over.");
+                    setAppState('GAME_OVER');
+                }
+            }, [satisfaction, appState]);
+
+            // Splash Screen Timer
+            useEffect(() => {
+                if (appState === 'SPLASH') {
+                    const timer = setTimeout(() => { setAppState('MENU'); }, 3000);
+                    return () => clearTimeout(timer);
+                }
+            }, [appState]);
+
+            // Reset du niveau quand on change d'étape ou d'état
+            useEffect(() => {
+                if (appState === 'PLAYING') {
+                    setFilters({ name: '', dateStart: '', dateEnd: '', channel: '', status: '', fuzzyMode: false });
+                    setSearchResults([]);
+                    setSelectedReservation(null);
+                    setShowCRM(false);
+                    setShowCalendar(false);
+                    setShowBilling(false);
+                    setShowInvoice(false);
+                    setShowRoomPlan(false);
+                    setShowGiftModal(false);
+                    setShowValidationModal(false);
+                    setJustification('');
+                    setQcmAnswers({});
+                    setPmsActionValid(false);
+                    setFailReason("");
+                    setActionType('OTHER');
+                    setBookingClient(null);
+                    setRooms(INITIAL_ROOMS);
+                }
+            }, [currentLevelIndex, appState, activeModuleIndex, isCustomModule]);
+
+            // Lancer un module
+            const startModule = (index, isCustom) => {
+                setIsCustomModule(isCustom);
+                setActiveModuleIndex(index);
+                setCurrentLevelIndex(0);
+                setSatisfaction(6);
+                setSessionErrors([]);
+                
+                const moduleToStart = isCustom ? customModules[index] : MODULES[index];
+                // Deep copy pour éviter de modifier le module original
+                const seedRes = JSON.parse(JSON.stringify(moduleToStart.seedReservations));
+                
+                setReservations(seedRes);
+                setClients(moduleToStart.seedClients || []); 
+                setAppState('PLAYING');
+            };
+
+            // --- LOGIQUE PMS ---
+
+            const matchTarget = (source, target) => {
+                if (!target) return true;
+                if (!source) return false;
+                return source.toLowerCase().includes(target.toLowerCase());
+            };
+
+            const handleSearch = () => {
+                const results = searchReservations(reservations, filters, true);
+                setSearchResults(results);
+                
+                if (activeLevel.requiredAction === 'SEARCH_FOUND') {
+                    if (activeLevel.targetId) {
+                        const foundTarget = results.some(r => matchTarget(r.guestName, activeLevel.targetId));
+                        if (foundTarget) setPmsActionValid(true);
+                    } else if (results.length > 0) {
+                        setPmsActionValid(true);
+                    }
+                }
+            };
+
+            const handleSelectReservation = (res) => {
+                const currentRes = reservations.find(r => r.id === res.id) || res;
+                setSelectedReservation(currentRes);
+                if (activeLevel.requiredAction === 'SEARCH_AND_SELECT' || activeLevel.requiredAction === 'SEARCH_FOUND') {
+                    if (matchTarget(currentRes.guestName, activeLevel.targetId)) {
+                        setPmsActionValid(true);
+                    }
+                }
+            };
+
+            const handleCreateClient = (newClient) => {
+                setClients(prev => [...prev, newClient]);
+                if (activeLevel.requiredAction === 'CREATE_WALKIN' || activeLevel.requiredAction === 'CREATE_CLIENT') {
+                    if (matchTarget(newClient.fullName, activeLevel.targetId)) {
+                        // On attend souvent une réservation ensuite, donc pas forcément validé ici, mais on pourrait
+                    }
+                }
+            };
+
+            const handleCreateReservation = (newRes) => {
+                setReservations(prev => [...prev, newRes]);
+                setSelectedReservation(newRes);
+                setFilters(prev => ({...prev, name: newRes.guestName}));
+                setSearchResults(prev => [...prev, newRes]);
+                setBookingClient(null);
+
+                if (activeLevel.requiredAction === 'REBOOK_CANCELLED' || activeLevel.requiredAction === 'CREATE_RES' || activeLevel.requiredAction === 'CREATE_WALKIN') {
+                    if (matchTarget(newRes.guestName, activeLevel.targetId)) {
+                        setPmsActionValid(true);
+                    }
+                }
+                if (activeLevel.requiredAction === 'CREATE_FUTURE' && matchTarget(newRes.checkIn, activeLevel.targetId)) {
+                    setPmsActionValid(true);
+                }
+                // Fallback pour compatibilité anciens modules
+                if (activeLevel.requiredAction === 'CREATE_FUTURE' && newRes.checkIn === '2025-12-14' && !activeLevel.targetId) {
+                    setPmsActionValid(true);
+                }
+            };
+
+            const handleShowDetails = (res) => { 
+                const client = clients.find(c => c.id === res.linkedClientId); 
+                if (client) setDetailModalClient(client); 
+            };
+
+            const handleCRMOpen = () => { 
+                setShowCRM(true); 
+                if (activeLevel.requiredAction === 'OPEN_CRM') setPmsActionValid(true); 
+            };
+
+            const handleCalendarOpen = () => { 
+                setBookingClient(null); 
+                setShowCalendar(true); 
+                if (activeLevel.requiredAction === 'OPEN_CALENDAR') setPmsActionValid(true); 
+            };
+
+            const handleBillingOpen = () => { 
+                if(!selectedReservation) return; 
+                setShowBilling(true); 
+            };
+
+            const handleInvoiceOpen = () => { 
+                if(!selectedReservation) return; 
+                setShowInvoice(true); 
+                if (activeLevel.requiredAction === 'VIEW_INVOICE' || activeLevel.requiredAction === 'VIEW_INVOICE_FINAL') setPmsActionValid(true); 
+            };
+
+            const handleGiftOpen = () => { 
+                if(!selectedReservation) return; 
+                setShowGiftModal(true); 
+            };
+            
+            const handleReserveFromCRM = (client) => {
+                setBookingClient(client);
+                setShowCRM(false);
+                setShowCalendar(true);
+            };
+
+            const handleAddCharge = (newCharge) => {
+                if (!selectedReservation) return;
+                const fullCharge = { ...newCharge, id: 'chg-' + Date.now(), date: new Date().toISOString().split('T')[0] };
+                const updatedReservations = reservations.map(r => { 
+                    if (r.id === selectedReservation.id) { 
+                        return { ...r, charges: [...r.charges, fullCharge] }; 
+                    } 
+                    return r; 
+                });
+                setReservations(updatedReservations);
+                setSelectedReservation(updatedReservations.find(r => r.id === selectedReservation.id) || null);
+                
+                if (activeLevel.requiredAction === 'ADD_CHARGE_BREAKFAST' && newCharge.category === 'FOOD') setPmsActionValid(true);
+                if (activeLevel.requiredAction === 'ADD_CHARGE_MINIBAR' && newCharge.category === 'MINIBAR') setPmsActionValid(true);
+                if (activeLevel.requiredAction === 'ADD_REFUND' && newCharge.amount < 0 && newCharge.category === 'MISC') {
+                    setPmsActionValid(true);
+                }
+                if (activeLevel.requiredAction === 'UPGRADE_AND_BILL' && newCharge.category === 'ROOM') setPmsActionValid(true);
+            };
+            
+            const handleSendGift = (gift) => {
+                if (!selectedReservation) return;
+                handleAddCharge({ description: `CADEAU : ${gift.name}`, amount: 0, category: 'MISC' });
+                setShowGiftModal(false);
+                setSatisfaction(prev => Math.min(10, prev + 2));
+                
+                if (activeLevel.requiredAction === 'GIVE_GIFT' || activeLevel.requiredAction === 'ADD_DAMAGE_AND_GIFT') {
+                    if (activeLevel.targetId && !gift.id.includes(activeLevel.targetId)) return;
+                    setPmsActionValid(true);
+                }
+            };
+            
+            const handleRoomStatusUpdate = (roomNumber, newStatus) => {
+                setRooms(prev => ({...prev, [roomNumber]: { ...prev[roomNumber], status: newStatus }}));
+                if (matchTarget(roomNumber, activeLevel.targetId)) {
+                    if (activeLevel.requiredAction === 'MARK_ROOM_DIRTY' && newStatus === RoomStatus.DIRTY) setPmsActionValid(true);
+                    if (activeLevel.requiredAction === 'MARK_ROOM_OOO' && newStatus === RoomStatus.OOO) setPmsActionValid(true);
+                    if (activeLevel.requiredAction === 'CLEAN_ROOM' && newStatus === RoomStatus.CLEAN) setPmsActionValid(true);
+                }
+            };
+            
+            const handleRoomPlanOpen = () => {
+                setShowRoomPlan(true);
+                if (activeLevel.requiredAction === 'CHECK_ROOM_STATUS') setPmsActionValid(true);
+            };
+            
+            const handleMakeKey = (roomNumber) => {
+                alert(`Clé encodée pour la chambre ${roomNumber}.`);
+                if (activeLevel.requiredAction === 'ENCODE_KEY' && matchTarget(roomNumber, activeLevel.targetId)) setPmsActionValid(true);
+            };
+            
+            const handleSecurityCheck = (roomNumber) => {
+                alert(`Demande de contrôle sécurité envoyée pour la chambre ${roomNumber}.`);
+                if (activeLevel.requiredAction === 'SECURITY_CHECK' && matchTarget(roomNumber, activeLevel.targetId)) setPmsActionValid(true);
+            };
+
+            const handleCleanRoom = (roomNumber) => {
+                setRooms(prev => ({...prev, [roomNumber]: { ...prev[roomNumber], status: RoomStatus.CLEAN }}));
+                if (activeLevel.requiredAction === 'CLEAN_ROOM' && matchTarget(roomNumber, activeLevel.targetId)) setPmsActionValid(true);
+            };
+
+            const handleOpenAction = (type) => { setActionType(type); setJustification(''); setShowValidationModal(true); };
+            
+            const handleInvoicePayment = () => {
+                if (!selectedReservation) return;
+                const updatedRes = { ...selectedReservation, status: Status.CHECKED_OUT };
+                setReservations(prev => prev.map(r => r.id === updatedRes.id ? updatedRes : r));
+                setSelectedReservation(updatedRes);
+                setShowInvoice(false);
+                if (activeLevel.requiredAction === 'PAY_AND_CHECKOUT') setPmsActionValid(true);
+            };
+
+            const handleValidationSubmit = () => {
+                let success = false;
+                let errorMsg = "";
+                
+                if (activeLevel.requiredAction === 'OTHER' && justification.length > 5) {
+                    success = true;
+                } 
+                else if (activeLevel.requiredAction === 'COMPLETE_CHECKIN' || activeLevel.requiredAction === 'CREATE_WALKIN' || activeLevel.requiredAction === 'RELOCATE_AND_CHECKIN') { 
+                    if (selectedReservation && actionType === 'CHECKIN') {
+                        if (matchTarget(selectedReservation.guestName, activeLevel.targetId) || matchTarget(selectedReservation.roomType, activeLevel.targetId)) {
+                            success = true;
+                        } else {
+                            errorMsg = "Ce n'est pas le bon dossier ou la bonne chambre.";
+                        }
+                    } else errorMsg = "Action Check-In requise."; 
+                }
+                else if (activeLevel.requiredAction === 'COMPLETE_CHECKOUT') { 
+                    if (selectedReservation && actionType === 'CHECKOUT') success = true; 
+                    else errorMsg = "Action Check-Out requise."; 
+                }
+                else if (activeLevel.requiredAction === 'PROCESS_PAYMENT') { 
+                    if (justification.toLowerCase().includes('cb') || justification.toLowerCase().includes('carte')) success = true; 
+                    else errorMsg = "Notez 'Garantie CB' dans la justification."; 
+                }
+                else if (activeLevel.requiredAction === 'CANCEL_RES') { 
+                    if (actionType === 'CANCEL') success = true; 
+                    else errorMsg = "Action Annuler requise."; 
+                }
+                else if (activeLevel.requiredAction === 'ADD_REFUND') { 
+                    if (justification.toLowerCase().includes('remboursement') || justification.toLowerCase().includes('divers') || justification.toLowerCase().includes('vod')) success = true; 
+                    else errorMsg = "Justifiez le remboursement par écrit.";
+                }
+                else if (activeLevel.requiredAction === 'UPGRADE_AND_BILL') {
+                    if (justification.toLowerCase().includes('surclassement') || justification.toLowerCase().includes('upgrade') || (activeLevel.targetId && justification.includes(activeLevel.targetId))) success = true;
+                    else errorMsg = "Notez le changement / surclassement.";
+                }
+                else { 
+                    if (justification.length > 0) success = true; 
+                    else errorMsg = "Justification requise."; 
+                }
+                
+                if (success) { 
+                    if (actionType === 'CANCEL' && selectedReservation) {
+                        const updatedRes = { ...selectedReservation, status: Status.CANCELLED };
+                        setReservations(prev => prev.map(r => r.id === updatedRes.id ? updatedRes : r));
+                        setSelectedReservation(updatedRes);
+                    }
+                    if (actionType === 'CHECKOUT' && selectedReservation) {
+                        const updatedRes = { ...selectedReservation, status: Status.CHECKED_OUT };
+                        setReservations(prev => prev.map(r => r.id === updatedRes.id ? updatedRes : r));
+                        setSelectedReservation(updatedRes);
+                    }
+                    if (actionType === 'CHECKIN' && selectedReservation) {
+                        const updatedRes = { ...selectedReservation, status: Status.CHECKED_IN };
+                        setReservations(prev => prev.map(r => r.id === updatedRes.id ? updatedRes : r));
+                        setSelectedReservation(updatedRes);
+                    }
+                    setPmsActionValid(true); 
+                    setShowValidationModal(false); 
+                } else { 
+                    setSatisfaction(prev => Math.max(0, prev - 1));
+                    setSessionErrors(prev => [...prev, errorMsg]);
+                    alert(errorMsg); 
+                }
+            };
+
+            const handleQcmAnswer = (qcmId, isCorrect, questionObj) => {
+                setQcmAnswers((prev) => ({...prev, [qcmId]: isCorrect}));
+                if (!isCorrect) { 
+                    setSatisfaction(prev => Math.max(0, prev - 2)); 
+                    setSessionErrors(prev => [...prev, questionObj.feedbackIncorrect || "Erreur décision."]);
+                } else {
+                    setSatisfaction(prev => Math.min(10, prev + 1));
+                }
+            };
+
+            const checkLevelCompletion = () => {
+                const allQcmsAnswered = activeLevel.qcms.every(q => qcmAnswers[q.id] !== undefined);
+                const decisionId = 9999000 + activeLevel.id;
+                const decisionAnswered = qcmAnswers[decisionId] !== undefined;
+                
+                if (!allQcmsAnswered || !decisionAnswered) { alert("Veuillez répondre à toutes les questions et prendre la décision finale."); return; }
+                if (!pmsActionValid) { alert("Mission PMS non accomplie (Action requise: " + activeLevel.requiredAction + ")."); return; }
+                
+                setAppState('LEVEL_SUCCESS');
+            };
+
+            const nextLevel = () => {
+                if (currentLevelIndex < activeModule.steps.length - 1) { 
+                    setCurrentLevelIndex(prev => prev + 1); 
+                    setAppState('PLAYING'); 
+                } else { 
+                    setAppState('FINAL_REPORT'); 
+                }
+            };
+
+            if (appState === 'SPLASH') {
+                return (
+                    <div className="h-screen flex flex-col items-center justify-center animate-fade-in bg-cover bg-center relative" style={{ backgroundImage: `url(${BG_IMAGE_URL})` }}>
+                        <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-sm"></div>
+                        <div className="relative z-10 flex flex-col items-center">
+                            <div className="animate-bounce-subtle"><LabDraLogo large /></div>
+                            <div className="mt-12 flex flex-col items-center gap-2">
+                                <div className="h-1 w-64 bg-slate-700 rounded-full overflow-hidden">
+                                    <div className="h-full bg-indigo-500 animate-loading-bar shadow-[0_0_10px_rgba(79,70,229,0.5)]"></div>
+                                </div>
+                                <span className="text-indigo-200 text-[10px] uppercase tracking-[0.3em] font-bold mt-3">Chargement du Système...</span>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+            if (appState === 'SANDBOX_EDITOR') {
+                return <SandboxEditor onClose={() => setAppState('MENU')} onSave={saveCustomModule} />;
+            }
+            if (appState === 'RULES') return <RulesPage onBack={() => setAppState('MENU')} />;
+            if (appState === 'MENU') {
+                return (
+                    <div className="min-h-screen p-8 flex flex-col items-center justify-center font-inter bg-cover bg-center relative" style={{ backgroundImage: `url(${BG_IMAGE_URL})` }}>
+                        <div className="absolute inset-0 bg-slate-900/90 backdrop-blur-sm"></div>
+                        
+                        {/* AJOUT LOGOS PARTENAIRES */}
+                        <div className="absolute top-6 right-6 z-30 flex gap-4">
+                            <img 
+                                src="https://drive.google.com/thumbnail?id=1kpYwM1hzghYloxDSKbZBUGohPUdNS7Zq&sz=w400" 
+                                alt="Partenaire 1" 
+                                className="h-24 w-auto object-contain bg-white p-2 rounded-lg shadow-lg"
+                            />
+                            <img 
+                                src="https://drive.google.com/thumbnail?id=1gdGTsOan_suLJ56Ylw1j8oUST2STZ0Qa&sz=w400" 
+                                alt="Partenaire 2" 
+                                className="h-24 w-auto object-contain bg-white p-2 rounded-lg shadow-lg"
+                            />
+                        </div>
+                        
+                        <div className="relative z-10 w-full max-w-6xl">
+                            <div className="text-center mb-16 animate-fade-in">
+                                <div className="inline-block mb-10"><LabDraLogo large /></div>
+                                <h1 className="text-6xl font-black text-white tracking-tighter mb-4">LAB-DRA <span className="text-indigo-500">ACADEMY</span></h1>
+                                <p className="text-slate-400 text-xl mb-10 font-light max-w-2xl mx-auto leading-relaxed">Formez-vous aux standards de l'hôtellerie à travers des scénarios immersifs de gestion PMS.</p>
+                                
+                                {/* Boutons du menu d'accueil */}
+                                <div className="flex flex-col items-center justify-center gap-4">
+                                    <button onClick={() => setAppState('RULES')} className="px-8 py-3 bg-white/10 text-white rounded-full font-bold border border-white/20 transition-all flex items-center gap-2 hover:bg-white/20 shadow-xl">
+                                        📜 Règles & Objectifs
+                                    </button>
+                                    <button onClick={() => setAppState('SANDBOX_EDITOR')} className="px-8 py-3 bg-indigo-600 text-white rounded-full font-bold border border-indigo-500 transition-all flex items-center gap-2 hover:bg-indigo-500 shadow-xl transform hover:scale-105">
+                                        🛠️ Création et personnalisation de module
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-8">
+                                {MODULES.map((mod, idx) => (
+                                    <button key={mod.id} onClick={() => startModule(idx, false)} className="w-full h-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl hover:shadow-indigo-500/10 transition-all p-10 text-left border-t-8 hover:scale-105 group" style={{ borderColor: mod.color.replace('bg-', '').includes('blue') ? '#4f46e5' : mod.color.replace('bg-', '').includes('emerald') ? '#10b981' : mod.color.replace('bg-', '').includes('amber') ? '#f59e0b' : '#db2777' }}>
+                                        <div className="text-6xl mb-8 group-hover:scale-110 transition-transform drop-shadow-sm">{mod.icon}</div>
+                                        <h2 className="text-2xl font-black text-slate-900 mb-1">{mod.title}</h2>
+                                        <h3 className="text-[11px] font-bold text-indigo-600 uppercase tracking-[0.2em] mb-6">{mod.subtitle}</h3>
+                                        <p className="text-slate-600 text-sm mb-8 min-h-[48px] leading-relaxed font-medium line-clamp-3">{mod.description}</p>
+                                        <div className="flex items-center text-slate-900 font-bold text-xs bg-slate-100 py-3 px-6 rounded-xl w-max group-hover:bg-indigo-600 group-hover:text-white transition-all shadow-sm">Lancer le Module →</div>
+                                    </button>
+                                ))}
+                                
+                                {customModules.map((mod, idx) => (
+                                    <div key={mod.id} className="relative group">
+                                        <button onClick={() => startModule(idx, true)} className="w-full h-full bg-white/95 backdrop-blur-md rounded-2xl shadow-2xl hover:shadow-indigo-500/10 transition-all p-10 text-left border-t-8 border-purple-600 hover:scale-105 group">
+                                            <div className="text-6xl mb-8 group-hover:scale-110 transition-transform drop-shadow-sm">{mod.icon}</div>
+                                            <h2 className="text-2xl font-black text-slate-900 mb-1">{mod.title}</h2>
+                                            <h3 className="text-[11px] font-bold text-indigo-600 uppercase tracking-[0.2em] mb-6">{mod.subtitle}</h3>
+                                            <p className="text-slate-600 text-sm mb-8 min-h-[48px] leading-relaxed font-medium line-clamp-3">{mod.description}</p>
+                                            <div className="flex items-center text-slate-900 font-bold text-xs bg-slate-100 py-3 px-6 rounded-xl w-max group-hover:bg-indigo-600 group-hover:text-white transition-all shadow-sm">Lancer le Module →</div>
+                                        </button>
+                                        <button onClick={(e) => deleteCustomModule(e, mod.id)} className="absolute top-4 right-4 bg-red-100 text-red-600 p-2 rounded-full hover:bg-red-200 transition-colors z-50 shadow-sm border border-red-200 cursor-pointer">
+                                            🗑️
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+            if (appState === 'GAME_OVER') {
+                return (
+                    <div className="min-h-screen bg-slate-950 p-8 flex justify-center items-center">
+                        <div className="bg-white p-12 rounded-3xl shadow-2xl text-center max-w-lg w-full border-t-[12px] border-red-600 animate-slide-up">
+                            <div className="w-24 h-24 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-8 text-6xl shadow-inner">🤬</div>
+                            <h1 className="text-4xl font-black text-slate-900 mb-2 tracking-tighter">ÉCHEC DE MISSION</h1>
+                            <p className="text-slate-500 mb-10 text-lg leading-relaxed">{failReason}</p>
+                            <button onClick={() => setAppState('MENU')} className="bg-slate-900 text-white px-8 py-5 rounded-2xl font-bold w-full hover:bg-slate-800 shadow-xl transition-all transform hover:-translate-y-1">Revenir au Dashboard</button>
+                        </div>
+                    </div>
+                );
+            }
+            if (appState === 'FINAL_REPORT') {
+                const isSuccess = satisfaction >= 5;
+                return (
+                    <div className="min-h-screen bg-slate-50 p-8 flex justify-center items-center">
+                        <div className="bg-white p-16 rounded-3xl shadow-2xl text-center max-w-2xl w-full border-t-[12px] border-indigo-600 animate-slide-up">
+                            <div className={`w-28 h-28 rounded-full flex items-center justify-center mx-auto mb-8 shadow-inner ${isSuccess ? 'bg-green-100 text-green-600' : 'bg-orange-100 text-orange-600'}`}>
+                                <span className="text-7xl">{isSuccess ? '🏆' : '😐'}</span>
+                            </div>
+                            <h1 className="text-4xl font-black text-slate-900 mb-3 tracking-tighter">{isSuccess ? 'EXCELLENT TRAVAIL' : 'RÉSULTAT MITIGÉ'}</h1>
+                            <p className="text-slate-500 mb-12 text-lg">Votre score final de satisfaction est de <strong className="text-indigo-600 text-2xl font-black">{satisfaction}/10</strong></p>
+                            <button onClick={() => setAppState('MENU')} className="bg-slate-900 text-white px-10 py-5 rounded-2xl font-bold w-full hover:bg-slate-800 shadow-2xl transition-all transform hover:-translate-y-1">Dashboard Principal</button>
+                        </div>
+                    </div>
+                );
+            }
+            if (appState === 'LEVEL_SUCCESS') {
+                return (
+                    <div className="min-h-screen bg-slate-950/80 flex items-center justify-center p-4 fixed inset-0 z-[100] backdrop-blur-md animate-fade-in">
+                        <div className="bg-white rounded-3xl shadow-2xl p-10 max-w-md w-full text-center border-t-[10px] border-green-500 animate-slide-up">
+                            <div className="w-24 h-24 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-8 text-5xl shadow-inner">⚡</div>
+                            <h2 className="text-3xl font-black text-slate-900 mb-3 tracking-tighter">PHASE RÉUSSIE</h2>
+                            <p className="text-slate-500 mb-10 font-medium">Vous maîtrisez parfaitement la procédure technique. Passons à la suite.</p>
+                            <button onClick={nextLevel} className="bg-green-600 text-white px-10 py-4 rounded-2xl font-bold w-full shadow-lg shadow-green-500/30 hover:bg-green-700 transition-all transform hover:-translate-y-1">Phase Suivante →</button>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="flex h-screen overflow-hidden text-slate-800 font-inter bg-slate-50">
+                    {activeModule && <ScenarioSidebar step={activeLevel} totalSteps={activeModule.steps.length} currentQcmAnswers={qcmAnswers} onAnswerQcm={handleQcmAnswer} satisfaction={satisfaction} />}
+                    <div className="flex-1 flex flex-col min-w-0 relative">
+                        <header className="bg-white border-b px-8 py-4 flex justify-between items-center shadow-sm z-20">
+                            <div className="flex items-center gap-6"><LabDraLogo className="h-8 w-auto" /><div className="h-8 w-px bg-slate-200 mx-2"></div><div><h1 className="font-black text-slate-800 leading-tight uppercase tracking-tight">{activeModule.title}</h1><div className="text-[10px] text-indigo-500 font-bold uppercase tracking-[0.2em]">Procédure {currentLevelIndex + 1}/{activeModule.steps.length}</div></div></div>
+                            <div className="flex items-center gap-4">
+                                <Clock simulatedTime={activeLevel.virtualTime} />
+                                <button onClick={handleCalendarOpen} className="flex items-center gap-2 text-slate-600 hover:text-indigo-600 font-bold text-sm px-4 py-2 rounded-xl hover:bg-slate-50 transition-all">📅 Planning</button>
+                                <button onClick={handleCRMOpen} className="flex items-center gap-2 text-slate-600 hover:text-indigo-600 font-bold text-sm px-4 py-2 rounded-xl hover:bg-slate-50 transition-all">👥 CRM</button>
+                                <button onClick={handleRoomPlanOpen} className="flex items-center gap-2 text-slate-600 hover:text-indigo-600 font-bold text-sm px-4 py-2 rounded-xl hover:bg-slate-50 transition-all">🛏️ Chambres</button>
+                                <div className="h-6 w-px bg-slate-200 mx-2"></div>
+                                <button onClick={() => setAppState('MENU')} className="text-red-500 hover:bg-red-50 px-4 py-2 rounded-xl text-sm font-bold border border-transparent hover:border-red-100 transition-all">Quitter</button>
+                            </div>
+                        </header>
+                        <div className="flex-1 p-8 overflow-y-auto bg-slate-100 flex flex-col gap-8">
+                            <div className="bg-white rounded-2xl shadow-sm border p-6 flex gap-6 items-end">
+                                <div className="flex-1"><label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Recherche de Dossier</label><input type="text" value={filters.name} onChange={e => setFilters(prev => ({...prev, name: e.target.value}))} className="w-full border-slate-200 border-2 rounded-xl p-3 text-sm focus:ring-4 focus:ring-indigo-100 focus:border-indigo-400 outline-none transition-all" placeholder="Nom du client (Recherche Cardex)..." /></div>
+                                <button onClick={handleSearch} className="bg-indigo-600 text-white px-10 py-3 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-indigo-700 shadow-lg shadow-indigo-600/20 transition-all active:scale-95">Rechercher</button>
+                            </div>
+                            <ResultsTable reservations={searchResults} onSelect={handleSelectReservation} selectedId={selectedReservation?.id || null} onShowDetails={handleShowDetails} />
+                            <div className="mt-auto bg-white/90 backdrop-blur-md p-6 rounded-2xl shadow-2xl border border-white sticky bottom-0 flex justify-between items-center z-10 animate-fade-in">
+                                <div className="text-sm font-black text-indigo-700">
+                                    {selectedReservation ? (
+                                        <span className="bg-indigo-50 px-4 py-2 rounded-full border border-indigo-100 shadow-sm flex items-center gap-2">
+                                            <span className="w-2 h-2 bg-indigo-500 rounded-full animate-pulse"></span>
+                                            DOSSIER : {selectedReservation.guestName.toUpperCase()} ({selectedReservation.status.toUpperCase()})
+                                        </span>
+                                    ) : (
+                                        <span className="text-slate-400 italic font-medium px-4">En attente de sélection...</span>
+                                    )}
+                                </div>
+                                <div className="flex gap-4">
+                                    {selectedReservation && (selectedReservation.status === Status.CONFIRMED || selectedReservation.status === Status.PENDING) && (<button onClick={() => handleOpenAction('CANCEL')} className="px-5 py-3 bg-red-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-red-700 transition-all shadow-lg shadow-red-600/20">Annuler</button>)}
+                                    {selectedReservation && (selectedReservation.status === Status.CHECKED_IN || selectedReservation.status === Status.CONFIRMED || selectedReservation.status === Status.CHECKED_OUT) && (
+                                        <>
+                                            <button onClick={handleGiftOpen} className="px-5 py-3 bg-pink-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-pink-700 shadow-lg shadow-pink-600/20">🎁 Offrir</button>
+                                            <button onClick={handleBillingOpen} className="px-5 py-3 bg-indigo-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-indigo-700 shadow-lg shadow-indigo-600/20">Facturation</button>
+                                        </>
+                                    )}
+                                    {selectedReservation && <button onClick={handleInvoiceOpen} className="px-5 py-3 bg-slate-800 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-slate-700 shadow-lg">Note</button>}
+                                    {selectedReservation && (selectedReservation.status === Status.CONFIRMED || selectedReservation.status === Status.PENDING) && (<button onClick={() => handleOpenAction('CHECKIN')} className="px-6 py-3 bg-emerald-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-emerald-700 shadow-lg shadow-emerald-600/20">Check-In</button>)}
+                                    {selectedReservation && selectedReservation.status === Status.CHECKED_IN && (<button onClick={() => handleOpenAction('CHECKOUT')} className="px-6 py-3 bg-amber-600 text-white font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-amber-700 shadow-lg shadow-amber-600/20">Check-Out</button>)}
+                                    <button onClick={() => handleOpenAction('OTHER')} className="px-5 py-3 bg-slate-100 text-slate-700 font-black text-[10px] uppercase tracking-widest rounded-xl hover:bg-slate-200 border-2 border-slate-200 transition-all">Justifier</button>
+                                    <button onClick={checkLevelCompletion} className="px-10 py-3 bg-indigo-700 text-white font-black text-xs uppercase tracking-[0.2em] rounded-xl shadow-xl shadow-indigo-700/30 hover:bg-indigo-800 hover:-translate-y-1 transition-all border-b-4 border-indigo-900 active:border-b-0 active:translate-y-0">VALIDER</button>
+                                </div>
+                            </div>
+                        </div>
+                        {showCRM && (<div className="absolute right-0 top-0 bottom-0 w-1/3 min-w-[440px] z-30 shadow-2xl bg-white animate-slide-in border-l border-slate-200"><button onClick={() => setShowCRM(false)} className="absolute top-6 right-6 p-2 bg-slate-50 rounded-full hover:bg-slate-100 transition-all">✕</button><CRMModule clients={clients} onLogAction={() => {}} onReserve={handleReserveFromCRM} onCreateClient={handleCreateClient} /></div>)}
+                        {showBilling && <BillingModal onClose={() => setShowBilling(false)} onAddCharge={handleAddCharge} />}
+                        {showInvoice && selectedReservation && <InvoiceModal reservation={selectedReservation} onClose={() => setShowInvoice(false)} onPay={handleInvoicePayment} />}
+                        {showCalendar && <CalendarModal onClose={() => setShowCalendar(false)} availability={SEED_AVAILABILITY} reservations={reservations} onMakeReservation={handleCreateReservation} prefilledClient={bookingClient} />}
+                        {showRoomPlan && <RoomPlanModal onClose={() => setShowRoomPlan(false)} rooms={rooms} onUpdateStatus={handleRoomStatusUpdate} onMakeKey={handleMakeKey} onSecurityCheck={handleSecurityCheck} onClean={handleCleanRoom} />}
+                        {showGiftModal && <GiftModal onClose={() => setShowGiftModal(false)} onSendGift={handleSendGift} />}
+                        {detailModalClient && (<div className="fixed inset-0 bg-black/70 z-[100] flex items-center justify-center p-6 backdrop-blur-md animate-fade-in"><div className="bg-white p-10 rounded-3xl max-w-md w-full shadow-2xl border-t-8 border-indigo-600 animate-slide-up"><h3 className="font-black text-3xl text-slate-900 mb-1 tracking-tighter">{detailModalClient.fullName}</h3><p className="text-indigo-600 text-[10px] mb-8 uppercase font-black tracking-widest">Fiche Cardex Officielle</p><div className="space-y-4 mb-10 text-sm"><div className="flex justify-between border-b pb-2"><span className="font-bold text-slate-400">Email</span> <span className="font-medium">{detailModalClient.email}</span></div><div className="flex justify-between border-b pb-2"><span className="font-bold text-slate-400">Tél</span> <span className="font-medium">{detailModalClient.phone}</span></div><div className="bg-slate-50 p-4 rounded-2xl italic text-slate-600 border border-slate-100">"{detailModalClient.notes}"</div></div><button onClick={() => setDetailModalClient(null)} className="w-full py-4 bg-slate-900 text-white rounded-2xl font-black text-xs uppercase tracking-widest hover:bg-slate-800 shadow-xl transition-all">Fermer la Fiche</button></div></div>)}
+                        {showValidationModal && (<div className="fixed inset-0 bg-black/70 z-[100] flex items-center justify-center p-6 backdrop-blur-md animate-fade-in"><div className="bg-white rounded-3xl max-w-lg w-full p-10 shadow-2xl animate-slide-up border-t-8 border-indigo-600"><h3 className="font-black text-2xl mb-8 border-b pb-4 text-slate-900 tracking-tighter uppercase">Journal d'Action Système</h3><div className="mb-8"><label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Justification Technique (PMS Logs)</label><textarea className="w-full h-40 border-2 border-slate-100 rounded-2xl p-4 text-sm focus:ring-8 focus:ring-indigo-50 outline-none resize-none focus:border-indigo-400 transition-all font-medium" placeholder="Détaillez l'action pour l'audit hôtelier..." value={justification} onChange={e => setJustification(e.target.value)}></textarea></div><div className="flex gap-4 justify-end mt-4"><button onClick={() => setShowValidationModal(false)} className="px-6 py-3 text-slate-400 hover:text-slate-600 rounded-xl font-bold transition-colors">Annuler</button><button onClick={handleValidationSubmit} className="px-8 py-3 bg-indigo-600 text-white font-black text-xs uppercase tracking-widest rounded-xl shadow-lg shadow-indigo-600/20 hover:bg-indigo-700 transition-all transform hover:-translate-y-1">Enregistrer l'Action</button></div></div></div>)}
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
